@@ -42,3 +42,7 @@ crons = ["0 18 * * SUN", "0 7 * * *"]
 STC_PUBLIC_ORIGIN = ""
 # STC_SETUP_TOKEN is set as a secret in production (`wrangler secret put STC_SETUP_TOKEN`).
 # Local dev reads it from .dev.vars (see .dev.vars.example).
+# Master email switch: emails only send when this is "on" AND RESEND_API_KEY is set.
+EMAILS_LIVE = "on"
+# REPLY_TO (member replies → coach inbox) is set as a secret to keep it out of the
+# public repo: `wrangler secret put REPLY_TO`.
