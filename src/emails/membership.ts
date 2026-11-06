@@ -2,7 +2,7 @@
 // Reuses the dark "neon night" house style from digest.ts via its exported helpers.
 // Nothing sends here — Task 10 handles delivery.
 
-import { esc, shell, section, label } from "../digest";
+import { esc, shell, section } from "../digest";
 
 // ---- constants (mirror digest.ts palette for inline snippets) ---------------
 const NAVY = "#00e5ff";
@@ -13,6 +13,20 @@ const BODY = "#c3cae2";
 const LINE = "#1c2443";
 const BG = "#11182e";
 const FONT = "font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;";
+
+// ---- section headings -------------------------------------------------------
+// Numbered heading: a glowing cyan number chip + a bright uppercase title, so
+// each step clearly stands out. Email-safe (table + inline styles).
+function numHeading(n: string, text: string): string {
+  return `<table role="presentation" cellpadding="0" cellspacing="0" style="margin-bottom:16px"><tr>
+    <td valign="middle"><div style="width:30px;height:30px;background:${NAVY};border-radius:9px;${FONT}font-size:15px;font-weight:800;color:#05060d;text-align:center;line-height:30px;box-shadow:0 0 16px #00e5ff55">${n}</div></td>
+    <td valign="middle" style="padding-left:13px;${FONT}font-size:14px;font-weight:800;letter-spacing:1.4px;color:${INK};text-transform:uppercase">${text}</td>
+  </tr></table>`;
+}
+// Non-numbered heading: a red accent bar + bright uppercase title.
+function barHeading(text: string): string {
+  return `<div style="${FONT}font-size:12px;font-weight:800;letter-spacing:1.3px;color:${INK};text-transform:uppercase;border-left:3px solid ${RED};padding-left:12px;margin-bottom:14px;box-shadow:inset 1px 0 8px #ff2d5533">${text}</div>`;
+}
 
 // ---- paymentBox -------------------------------------------------------------
 // Renders the standing-order payment table. Values come from `bank`
@@ -52,7 +66,7 @@ export function renderWelcomeEmail(client: any, programmeName: string | null, se
   );
 
   const getStarted = section(
-    label("1 · GET STARTED") +
+    numHeading("1", "Get started") +
     `<div style="${FONT}font-size:14px;line-height:1.75;color:${BODY};margin-bottom:18px">
       Sign in at <a href="https://socialtrainingclub.uk" style="color:${NAVY};text-decoration:none">socialtrainingclub.uk</a>
       with your email and the password you chose when you joined. That's your member workspace — your programme, logging and progress all live there.
@@ -64,7 +78,7 @@ export function renderWelcomeEmail(client: any, programmeName: string | null, se
   );
 
   const whatsInside = section(
-    label("2 · WHAT'S INSIDE") +
+    numHeading("2", "What's inside") +
     `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="${FONT}font-size:13.5px;line-height:1.5;color:${BODY}">
       <tr><td style="padding:7px 0;border-bottom:1px solid ${LINE}"><span style="color:${NAVY};font-weight:800">Programmes</span> — coach-built blocks with sets, reps, tempo and rest.</td></tr>
       <tr><td style="padding:7px 0;border-bottom:1px solid ${LINE}"><span style="color:${NAVY};font-weight:800">A video for every exercise</span> — tap any movement for the demo and cues.</td></tr>
@@ -83,7 +97,7 @@ export function renderWelcomeEmail(client: any, programmeName: string | null, se
     : "";
 
   const membership = section(
-    label("3 · YOUR MEMBERSHIP — £10 / MONTH") +
+    numHeading("3", "Your membership — £10 / month") +
     `<div style="${FONT}font-size:14px;line-height:1.75;color:${BODY};margin-bottom:16px">
       Please set up a <strong style="color:${INK}">£10 per month standing order</strong> to keep your membership active.
       Use your own name as the payment reference so we can match it to you.
@@ -98,7 +112,7 @@ export function renderWelcomeEmail(client: any, programmeName: string | null, se
 
   const whatsappSection = whatsapp
     ? section(
-        label("4 · JOIN THE WHATSAPP GROUP") +
+        numHeading("4", "Join the WhatsApp group") +
         `<div style="${FONT}font-size:14px;line-height:1.75;color:${BODY};margin-bottom:18px">
           The club lives on WhatsApp too — accountability, wins, the odd bit of banter, and first word on challenges. Come and say hello.
         </div>
@@ -110,7 +124,7 @@ export function renderWelcomeEmail(client: any, programmeName: string | null, se
     : "";
 
   const support = section(
-    label("NEED A HAND?") +
+    barHeading("Need a hand?") +
     `<div style="${FONT}font-size:14px;line-height:1.75;color:${BODY}">
       Just reply to this email — it comes straight to your coach. We're glad you're here.
     </div>`,
@@ -135,14 +149,18 @@ export function renderReminderEmail(client: any, settings: any): string {
 
   const body =
     section(
-      `<div style="${FONT}font-size:14px;line-height:1.75;color:${BODY}">
-        Hi ${firstName}, just a friendly nudge — your £10 monthly membership payment is due.
-        If you've already set up a standing order, no action needed; it'll come through automatically.
-        If you haven't yet, the details are below.
-      </div>`,
+      `<img src="https://socialtrainingclub.uk/assets/reminder-fuse.gif" width="528" alt="Your £10 monthly payment is due." style="display:block;width:100%;max-width:528px;height:auto;border:0;margin:0 auto">`,
+      "16px 36px 6px",
     ) +
     section(
-      label("STANDING ORDER DETAILS") +
+      `<div style="${FONT}font-size:14px;line-height:1.75;color:${BODY}">
+        Hi ${firstName}, just a friendly nudge. If you've already set up a standing order,
+        no action needed — it'll come through automatically. If you haven't yet, the details are below.
+      </div>`,
+      "6px 36px 22px",
+    ) +
+    section(
+      barHeading("Standing order details") +
       paymentBox(reference, bank),
       "4px 36px 26px",
     ) +
@@ -156,7 +174,7 @@ export function renderReminderEmail(client: any, settings: any): string {
   return shell(
     `£10 membership payment due — standing order details inside.`,
     `Membership reminder, ${firstName}.`,
-    `Your £10 monthly payment is due.`,
+    `A quick heads-up from the club.`,
     body,
   );
 }
@@ -175,7 +193,7 @@ export function renderLockedEmail(client: any, settings: any): string {
       </div>`,
     ) +
     section(
-      label("RESTORE YOUR ACCESS — STANDING ORDER DETAILS") +
+      barHeading("Restore your access — standing order details") +
       paymentBox(reference, bank) +
       `<div style="${FONT}font-size:11.5px;line-height:1.6;color:${MUTED};margin-top:12px">
         Once we confirm your payment your account will be reactivated and you'll receive a confirmation email.
