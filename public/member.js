@@ -473,7 +473,34 @@ export function startMemberApp(session) {
   function accountPage() {
     return `${title("Your corner of the club.", "A few details, just for you.")}<div class="two-col"><section class="panel panel-pad"><div class="profile-head">${avatar()}<div><h3>${esc(member().name)}</h3><p>${esc(member().email)}</p></div></div><div class="info-row"><span>Your coach</span><strong>${esc(data.settings.coach)}</strong></div><div class="info-row"><span>Your goal</span><strong>${esc(member().goal)}</strong></div><form id="member-privacy"><div class="settings-row"><div><strong>Join the club leaderboard</strong><p>Share your first name, last initial, attendance and training benchmarks with signed-in club members. Your body weight stays private.</p></div><label class="switch"><input name="optIn" type="checkbox" ${member().leaderboardOptIn ? "checked" : ""} aria-label="Join the club leaderboard"><span></span></label></div><button class="btn primary" type="submit">Save preference${icon("check")}</button></form></section><section class="panel panel-pad"><h2>Your sign-in details</h2><p class="muted" style="font-size:12px;line-height:1.8;margin:13px 0 22px">Your records are shared only with your coach. Sign out when you finish on a shared device.</p><div class="account-actions">${btn("Change password", "password", "shield", "full")}${btn("Sign out", "logout", "arrow", "full")}</div></section></div>`;
   }
+  function lockScreen() {
+    const bank = data.settings?.bank;
+    const memberName = member()?.name ?? "";
+    const bankDetails = bank
+      ? `<div class="panel" style="margin:1.5rem 0">
+          <p style="margin:0 0 .5rem"><strong>Pay by standing order:</strong></p>
+          <p style="margin:.25rem 0">Payee: <strong>${esc(bank.name)}</strong></p>
+          <p style="margin:.25rem 0">Sort code: <strong>${esc(bank.sort)}</strong></p>
+          <p style="margin:.25rem 0">Account: <strong>${esc(bank.account)}</strong></p>
+          <p style="margin:.25rem 0">Reference: <strong>${esc(memberName)}</strong></p>
+        </div>`
+      : `<p style="margin:1rem 0">See your welcome email for payment details, or contact your coach.</p>`;
+    return `<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:2rem">
+      <section class="panel" style="max-width:420px;width:100%;text-align:center">
+        <h2 style="margin:0 0 .5rem">Membership payment due</h2>
+        <p style="margin:0 0 1rem;color:var(--muted)">Your access has been paused because your membership payment is overdue.</p>
+        ${bankDetails}
+        <p style="margin:1rem 0;font-size:.9rem">Access is restored once your coach confirms your payment.</p>
+        <button class="btn" data-member-action="logout" style="margin-top:.5rem">Sign out</button>
+      </section>
+    </div>`;
+  }
   function render() {
+    if (data.locked) {
+      document.title = "Membership payment due · Social Training Club";
+      $("#app").innerHTML = lockScreen();
+      return;
+    }
     document.title = `${nav.find((n) => n[0] === route)?.[2]} · Social Training Club`;
     $("#app").innerHTML =
       `<button class="menu-scrim" data-member-action="menu-close" aria-label="Close navigation"></button><aside class="sidebar"><a class="brand" href="#today" data-member-nav="today"><img src="assets/logo-mark.png" alt=""><div class="wordmark">SOCIAL<br>TRAINING CLUB<span>STRONGER TOGETHER</span></div></a><div class="workspace-switch"><span class="workspace-icon">${icon("users")}</span><span><strong>Member workspace</strong><small>${esc(data.settings.club)}</small></span></div><p class="nav-label">YOUR TRAINING</p><nav class="nav-list">${nav.map(([key, ic, name]) => `<button class="nav-link ${key === route ? "active" : ""}" data-member-nav="${key}" ${key === route ? 'aria-current="page"' : ""}>${icon(ic)}${name}</button>`).join("")}</nav><div class="sidebar-bottom"><div class="club-note">${icon("heart")}<strong>Good people. Better together.</strong>Keep showing up. We’re in your corner.</div><button class="coach-profile" data-member-nav="account">${avatar()}<span><strong>${esc(member().name)}</strong><small>Club member</small></span>${icon("chevron")}</button></div></aside><div class="shell"><header class="topbar"><button class="icon-btn mobile-menu" data-member-action="menu" aria-label="Open navigation">${icon("menu")}</button><div class="breadcrumbs"><span>Your club</span>${icon("chevron")}<strong>${nav.find((n) => n[0] === route)?.[2]}</strong></div><button class="icon-btn" data-member-nav="account" aria-label="Your account">${avatar()}</button></header><main class="content" id="main" tabindex="-1">${{ today: todayPage, programme: programmePage, stcprogrammes: stcProgrammesPage, chat: chatPage, nutrition: nutritionPage, progress: progressPage, library: libraryPage, club: clubPage, account: accountPage }[route]()}<footer class="page-footer"><span class="footer-brand"><img src="assets/logo-mark.png" alt="">Social Training Club · Built on showing up.</span><span class="local-status"><i class="dot"></i>Shared with your coach</span></footer></main></div>`;

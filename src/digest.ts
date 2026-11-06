@@ -189,10 +189,10 @@ const PAGE = "#05060d", CARD = "#0b101f", HEAD = "#080c18";
 const LOGO = "https://socialtrainingclub.uk/assets/logo-mark-white.png";
 const FONT = "font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;";
 
-const esc = (v: any): string =>
+export const esc = (v: any): string =>
   String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] as string);
 
-function shell(preheader: string, heading: string, sub: string, body: string): string {
+export function shell(preheader: string, heading: string, sub: string, body: string): string {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <meta name="color-scheme" content="dark"><meta name="supported-color-schemes" content="dark"></head>
 <body style="margin:0;padding:0;background:${PAGE};${FONT}">
@@ -215,10 +215,10 @@ ${body}
 </table></td></tr></table></body></html>`;
 }
 
-function section(inner: string, pad = "26px 36px"): string {
+export function section(inner: string, pad = "26px 36px"): string {
   return `<tr><td style="background:${CARD};border-left:1px solid ${LINE};border-right:1px solid ${LINE};padding:${pad}">${inner}</td></tr>`;
 }
-function label(text: string): string {
+export function label(text: string): string {
   return `<div style="${FONT}font-size:10px;letter-spacing:2px;color:${MUTED};font-weight:700;margin-bottom:12px">${esc(text)}</div>`;
 }
 function statCells(stats: Array<[string | number, string, string?]>): string {
@@ -388,6 +388,16 @@ export function renderCoachEmail(w: any): string {
   );
 }
 
+// ---- gated sending ----------------------------------------------------------
+// maybeSend is the single send entry point for all lifecycle emails. It is
+// fully dormant — no network call, returns false — unless BOTH
+// env.RESEND_API_KEY AND env.EMAILS_LIVE === "on" are present. reply_to is
+// taken from env.REPLY_TO so the whole suite stays consistent.
+export async function maybeSend(env: Env, to: string, subject: string, html: string): Promise<boolean> {
+  if (!env.RESEND_API_KEY || env.EMAILS_LIVE !== "on") return false;
+  return sendEmail(env, to, subject, html, env.REPLY_TO);
+}
+
 // ---- sending ----------------------------------------------------------------
 export async function sendEmail(
   env: Env,
@@ -419,14 +429,15 @@ export async function sendEmail(
 
 export async function runWeeklyDigest(env: Env): Promise<{ sent: number; skipped?: string }> {
   if (!env.RESEND_API_KEY) return { sent: 0, skipped: "RESEND_API_KEY not configured" };
+  if (env.EMAILS_LIVE !== "on") return { sent: 0, skipped: "EMAILS_LIVE not set to 'on'" };
   const { w } = await getWorkspace(env.DB);
   analytics(w); // streak + adherence, same numbers the app shows
   let sent = 0;
   for (const c of w.clients) {
     if (c.digestOptOut) continue;
     const s = memberStats(w, c);
-    if (await sendEmail(env, c.email, `Your week at the club — ${s.sessions} session${s.sessions === 1 ? "" : "s"}, ${s.xp} points`, renderMemberEmail(s), w.settings.email)) sent++;
+    if (await maybeSend(env, c.email, `Your week at the club — ${s.sessions} session${s.sessions === 1 ? "" : "s"}, ${s.xp} points`, renderMemberEmail(s))) sent++;
   }
-  if (await sendEmail(env, w.settings.email, "Coach digest — your club this week", renderCoachEmail(w), w.settings.email)) sent++;
+  if (await maybeSend(env, w.settings.email, "Coach digest — your club this week", renderCoachEmail(w))) sent++;
   return { sent };
 }

@@ -11,6 +11,12 @@ export interface Env {
   // via `wrangler secret put RESEND_API_KEY`).
   RESEND_API_KEY?: string;
   DIGEST_FROM?: string;
+  // Email master switch. Set EMAILS_LIVE="on" (alongside RESEND_API_KEY) to
+  // allow any email to transmit. Both must be present; either alone is dormant.
+  EMAILS_LIVE?: string;
+  // Reply-To address used by maybeSend (and therefore all lifecycle emails).
+  // Typically the coach's mailbox so member replies reach them directly.
+  REPLY_TO?: string;
 }
 
 // The canonical origin: the configured public origin, else the request's own.

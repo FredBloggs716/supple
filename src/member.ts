@@ -15,6 +15,7 @@ import { MEASURE_KINDS, testByKind } from "./tests";
 import { viewFor, programmeExerciseIds } from "./analytics";
 import { today } from "./time";
 import { randomHex } from "./crypto";
+import { isLocked } from "./payment";
 
 export async function createInvitation(req: Request, env: Env, user: UserRow): Promise<Response> {
   const origin = publicOrigin(req, env);
@@ -75,6 +76,15 @@ export function applyMemberAction(w: any, user: UserRow, body: any): void {
   const c = w.clients.find((c: any) => c.id === cid);
   if (!c) throw new APIError("This account is no longer available.", 403);
   const action = body.action;
+  if (
+    isLocked(c, today()) &&
+    ["workout", "meal", "water", "result", "kudos", "checkin"].includes(action)
+  ) {
+    throw new APIError(
+      "Your membership payment is due — access is paused. Please pay to restore access.",
+      403,
+    );
+  }
   const recordId = randomHex(16);
 
   if (action === "workout") {

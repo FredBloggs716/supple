@@ -29,10 +29,12 @@ database_id = "18ca15a4-2d0f-48f1-936e-bf6a4410b644"
 [ai]
 binding = "AI"
 
-# Weekly progress emails: Sunday 18:00 UTC (6pm UK in winter, 7pm in summer).
-# A no-op until RESEND_API_KEY is set (`wrangler secret put RESEND_API_KEY`).
+# Scheduled cron triggers:
+#   "0 18 * * SUN" — Sunday 18:00 UTC: weekly progress digest (no-op without RESEND_API_KEY).
+#   "0 7 * * *"   — Daily 07:00 UTC: membership lifecycle (reminders + lock transitions).
+#                   Status transitions always run; emails are dormant until EMAILS_LIVE="on".
 [triggers]
-crons = ["0 18 * * SUN"]
+crons = ["0 18 * * SUN", "0 7 * * *"]
 
 [vars]
 # Set empty for local dev. In production, leave blank to infer HTTPS from the request,

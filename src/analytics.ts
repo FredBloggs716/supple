@@ -5,6 +5,7 @@
 import { APIError } from "./http";
 import { today } from "./time";
 import { normalizeClients } from "./validate";
+import { isLocked } from "./payment";
 
 const VIDEO_URLS: Record<string, string> = {
   e0:  "https://www.youtube.com/watch?v=Yw3s1JTExkU",
@@ -909,7 +910,9 @@ export function viewFor(user: any, wIn: any): any {
     club: w.settings.club,
     coach: w.settings.coach,
     ...(w.settings.whatsapp ? { whatsapp: w.settings.whatsapp } : {}),
+    ...(w.settings.bank ? { bank: w.settings.bank } : {}),
   };
+  w.locked = isLocked(own, today());
   w.readNotifications = [];
   return w;
 }

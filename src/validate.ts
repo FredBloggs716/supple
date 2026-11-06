@@ -150,6 +150,19 @@ export function validateWorkspace(w: any): Workspace {
       if (c.parq.cleared) date(c.parq.cleared);
     }
     if (c.consent) date(c.consent.acceptedAt);
+    if (c.payment !== undefined && c.payment !== null) {
+      const p = c.payment;
+      if (typeof p !== "object" || Array.isArray(p)) throw new APIError("Invalid payment record.");
+      if (!["trial", "paid", "overdue", "locked"].includes(p.status)) throw new APIError("Invalid payment status.");
+      if (p.paidUntil) date(p.paidUntil);
+      if (p.lastPaidAt) date(p.lastPaidAt);
+      if (p.joinedAt) date(p.joinedAt);
+      if (p.lockedAt) date(p.lockedAt);
+      if (p.remindersSent !== undefined) {
+        if (!Array.isArray(p.remindersSent) || p.remindersSent.length > 120) throw new APIError("Invalid reminder log.");
+        for (const r of p.remindersSent) date(r);
+      }
+    }
   }
   if (new Set(w.clients.map((c: any) => c.email.toLowerCase())).size !== w.clients.length) {
     throw new APIError("Client email addresses must be unique.");
@@ -169,6 +182,34 @@ export function validateWorkspace(w: any): Workspace {
     for (const e of p.exercises) {
       if (!ids["exercises"].has(e.id)) throw new APIError("A programme exercise does not exist.");
       text(e.sets, "exercise prescription", 80);
+    }
+  }
+
+  const GOALS = ["strength", "fitness", "mobility", "skills", "starting"];
+  const LEVELS = ["new", "returning", "experienced"];
+  for (const p of w.programmes) {
+    if (p.signup !== undefined && p.signup !== null) {
+      const s = p.signup;
+      if (typeof s !== "object" || Array.isArray(s)) throw new APIError("Invalid programme signup tags.");
+      for (const g of s.goals ?? []) if (!GOALS.includes(g)) throw new APIError("Invalid signup goal tag.");
+      for (const l of s.levels ?? []) if (!LEVELS.includes(l)) throw new APIError("Invalid signup level tag.");
+    }
+  }
+  if (w.settings.bank !== undefined && w.settings.bank !== null) {
+    const b = w.settings.bank;
+    if (typeof b !== "object" || Array.isArray(b)) throw new APIError("Invalid bank details.");
+    for (const k of Object.keys(b)) {
+      if (!["name", "sort", "account"].includes(k)) throw new APIError("Invalid bank details field.");
+    }
+    if (b.name !== undefined) text(b.name, "bank name", 80, true);
+    if (b.sort !== undefined) text(b.sort, "sort code", 20, true);
+    if (b.account !== undefined) text(b.account, "account number", 20, true);
+  }
+  if (w.settings.signupDefaultProgramme) {
+    text(w.settings.signupDefaultProgramme, "default programme", 100, true);
+    // Allow empty string = none; if set it must be a real programme id:
+    if (w.settings.signupDefaultProgramme && !ids["programmes"].has(w.settings.signupDefaultProgramme)) {
+      throw new APIError("The default signup programme does not exist.");
     }
   }
 

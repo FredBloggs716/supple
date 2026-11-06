@@ -42,6 +42,7 @@ if (session.user.role === "member") {
     ["library", "video", "Exercise library"],
     ["progress", "chart", "Progress"],
     ["schedule", "calendar", "Schedule"],
+    ["payments", "zap", "Payments"],
     ["leaderboard", "trophy", "Club leaderboard"],
     ["settings", "settings", "Settings"],
   ];
@@ -222,7 +223,7 @@ if (session.user.role === "member") {
             `<button class="nav-link ${ui.route === key ? "active" : ""}" data-nav="${key}" ${ui.route === key ? 'aria-current="page"' : ""}>${icon(ic)}<span>${name}</span>${key === "clients" ? `<span class="nav-count">${data.clients.length}</span>` : ""}</button>`,
         )
         .join("");
-    return `<button class="menu-scrim" data-action="menu-close" aria-label="Close navigation"></button><aside class="sidebar" aria-label="Main navigation"><a class="brand" href="#overview" aria-label="Social Training Club home"><img src="assets/logo-mark.png" alt=""><div class="wordmark">SOCIAL<br>TRAINING CLUB<span>STRONGER TOGETHER</span></div></a><button class="workspace-switch" data-action="workspace"><span class="workspace-icon">${icon("users")}</span><span><strong>Coach workspace</strong><small>${esc(data.settings.club)}</small></span>${icon("down")}</button><p class="nav-label">WORKSPACE</p><nav class="nav-list">${nav(["overview", "clients", "programmes", "nutrition", "library", "progress", "schedule"])}</nav><p class="nav-label nav-gap">THE CLUB</p><nav class="nav-list">${nav(["leaderboard"])}</nav><div class="sidebar-bottom"><nav class="nav-list">${nav(["settings"])}<button class="nav-link" data-action="help">${icon("help")}<span>Help & getting started</span></button></nav><div class="club-note">${icon("heart")}<strong>Good people. Better together.</strong>A little support goes a long way.<br>That’s what this club is here for.</div><button class="coach-profile" data-nav="settings">${avatar({ name: data.settings.coach, colour: "warm" })}<span><strong>${esc(data.settings.coach)}</strong><small>Head coach</small></span>${icon("more")}</button></div></aside><div class="shell"><header class="topbar"><button class="icon-btn mobile-menu" data-action="menu" aria-label="Open navigation">${icon("menu")}</button><div class="breadcrumbs"><span>Workspace</span>${icon("chevron")}<strong>${routeName}</strong></div><div class="top-actions"><button class="search-trigger" data-action="search" aria-label="Search clients, programmes and exercises">${icon("search")}<span>Search anything...</span><kbd>⌘ K</kbd></button><span class="top-divider"></span><button class="icon-btn" data-action="notifications" aria-label="Notifications">${icon("bell")}${(data.settings.checkinAlerts && pending().some((c) => !data.readNotifications.includes(c.id))) || unreadEndings().length ? '<i class="notification-dot"></i>' : ""}</button><button class="icon-btn" data-nav="settings" aria-label="Your profile">${avatar({ name: data.settings.coach, colour: "warm" })}</button></div></header><main class="content" id="main" tabindex="-1">${renderPage()}<footer class="page-footer"><span class="footer-brand"><img src="assets/logo-mark.png" alt="">Social Training Club <span>·</span> Built on showing up.</span><span class="local-status"><i class="dot"></i>Shared workspace · Connected</span></footer></main></div>`;
+    return `<button class="menu-scrim" data-action="menu-close" aria-label="Close navigation"></button><aside class="sidebar" aria-label="Main navigation"><a class="brand" href="#overview" aria-label="Social Training Club home"><img src="assets/logo-mark.png" alt=""><div class="wordmark">SOCIAL<br>TRAINING CLUB<span>STRONGER TOGETHER</span></div></a><button class="workspace-switch" data-action="workspace"><span class="workspace-icon">${icon("users")}</span><span><strong>Coach workspace</strong><small>${esc(data.settings.club)}</small></span>${icon("down")}</button><p class="nav-label">WORKSPACE</p><nav class="nav-list">${nav(["overview", "clients", "programmes", "nutrition", "library", "progress", "schedule", "payments"])}</nav><p class="nav-label nav-gap">THE CLUB</p><nav class="nav-list">${nav(["leaderboard"])}</nav><div class="sidebar-bottom"><nav class="nav-list">${nav(["settings"])}<button class="nav-link" data-action="help">${icon("help")}<span>Help & getting started</span></button></nav><div class="club-note">${icon("heart")}<strong>Good people. Better together.</strong>A little support goes a long way.<br>That’s what this club is here for.</div><button class="coach-profile" data-nav="settings">${avatar({ name: data.settings.coach, colour: "warm" })}<span><strong>${esc(data.settings.coach)}</strong><small>Head coach</small></span>${icon("more")}</button></div></aside><div class="shell"><header class="topbar"><button class="icon-btn mobile-menu" data-action="menu" aria-label="Open navigation">${icon("menu")}</button><div class="breadcrumbs"><span>Workspace</span>${icon("chevron")}<strong>${routeName}</strong></div><div class="top-actions"><button class="search-trigger" data-action="search" aria-label="Search clients, programmes and exercises">${icon("search")}<span>Search anything...</span><kbd>⌘ K</kbd></button><span class="top-divider"></span><button class="icon-btn" data-action="notifications" aria-label="Notifications">${icon("bell")}${(data.settings.checkinAlerts && pending().some((c) => !data.readNotifications.includes(c.id))) || unreadEndings().length ? '<i class="notification-dot"></i>' : ""}</button><button class="icon-btn" data-nav="settings" aria-label="Your profile">${avatar({ name: data.settings.coach, colour: "warm" })}</button></div></header><main class="content" id="main" tabindex="-1">${renderPage()}<footer class="page-footer"><span class="footer-brand"><img src="assets/logo-mark.png" alt="">Social Training Club <span>·</span> Built on showing up.</span><span class="local-status"><i class="dot"></i>Shared workspace · Connected</span></footer></main></div>`;
   }
   function render() {
     document.title = `${navItems.find((n) => n[0] === ui.route)?.[2] || "Overview"} · Social Training Club`;
@@ -265,6 +266,7 @@ if (session.user.role === "member") {
         library: libraryPage,
         progress: progressPage,
         schedule: schedulePage,
+        payments: paymentsPage,
         leaderboard: leaderboardPage,
         settings: settingsPage,
       }[ui.route] || overviewPage
@@ -286,6 +288,47 @@ if (session.user.role === "member") {
         "",
       )}</div><div class="panel-footer"><span>Every bit of progress counts.</span>${icon("heart")}</div></section></div>`;
   }
+  // --- Payment helpers (mirrors src/payment.ts — keep thresholds in sync) ---
+  const PAYMENT_LOCK_AFTER_DAYS = 14;
+  function addMonthJS(iso) {
+    const [y, m, d] = iso.split("-").map(Number);
+    const base = new Date(Date.UTC(y, m - 1, d));
+    base.setUTCMonth(base.getUTCMonth() + 1);
+    const nd = base;
+    return `${nd.getUTCFullYear()}-${String(nd.getUTCMonth() + 1).padStart(2, "0")}-${String(nd.getUTCDate()).padStart(2, "0")}`;
+  }
+  function parseDateMs(s) {
+    const [y, m, d] = s.split("-").map(Number);
+    return Date.UTC(y, m - 1, d);
+  }
+  function computePaymentState(c) {
+    const p = c.payment;
+    if (!p || !p.paidUntil) return "Trial";
+    const daysPast = Math.floor((parseDateMs(TODAY) - parseDateMs(p.paidUntil)) / 86400000);
+    if (daysPast < 0) return p.status === "trial" ? "Trial" : "Paid";
+    if (daysPast >= PAYMENT_LOCK_AFTER_DAYS) return "Locked";
+    return "Overdue";
+  }
+  function paymentStateTone(state) {
+    if (state === "Paid") return "success";
+    if (state === "Trial") return "neutral";
+    if (state === "Overdue") return "warning";
+    return "danger";
+  }
+  function paymentsPage() {
+    const rows = data.clients
+      .map((c) => {
+        const state = computePaymentState(c);
+        const tone = paymentStateTone(state);
+        const paidUntil = c.payment?.paidUntil
+          ? dateLabel(c.payment.paidUntil, { day: "numeric", month: "short", year: "numeric" })
+          : "—";
+        return `<tr><td><span class="client-cell">${avatar(c)}<strong>${esc(c.name)}</strong></span></td><td>${pill(state, tone)}</td><td>${esc(paidUntil)}</td><td><button class="btn small" data-action="mark-paid" data-id="${esc(c.id)}">Mark paid</button></td></tr>`;
+      })
+      .join("");
+    return `${heading("Payments", "Track membership payments and mark members paid.", "", "COACH WORKSPACE")}<section class="panel"><div class="panel-head"><h2>Member payments</h2></div><table class="data-table" style="width:100%"><thead><tr><th>Member</th><th>Status</th><th>Paid until</th><th></th></tr></thead><tbody>${rows}</tbody></table></section>`;
+  }
+  // --- End payment helpers ---
   function chartSVG(values, labels, previous = null, unit = "") {
     const width = 570,
       height = 172,
@@ -535,7 +578,7 @@ if (session.user.role === "member") {
     return `${heading("Make time for progress.", "Your week, with a little more structure.", btn("Add session", "create-session", "plus", "accent"), "THE CLUB CALENDAR")}<section class="panel"><div class="panel-head"><div><h2>${dateLabel(ui.day, { month: "long", year: "numeric" })}</h2><p class="panel-sub">Times shown in Europe/London</p></div><div class="heading-actions"><button class="icon-btn" data-action="week-prev" aria-label="Previous week">${icon("left")}</button>${btn("Today", "today", "", "small")}<button class="icon-btn" data-action="week-next" aria-label="Next week">${icon("chevron")}</button></div></div>${dateStrip(true)}<div class="panel-head"><h2>${dateLabel(ui.day, { weekday: "long", day: "numeric", month: "long" })}</h2>${pill(data.sessions.filter((s) => s.date === ui.day).length + " sessions", "neutral")}</div><div class="schedule-list">${sessionRows(true)}</div></section>`;
   }
   function settingsPage() {
-    return `${heading("Your corner of the club.", "A few details to make this workspace yours.", "", "WORKSPACE SETTINGS")}<div class="two-col"><section class="panel"><div class="panel-head"><h2>Coach & club details</h2>${icon("user")}</div><form class="panel-pad" id="settings-form"><div class="form-grid"><label class="field"><span>Your name</span><input name="coach" value="${esc(data.settings.coach)}" required maxlength="80"></label><label class="field"><span>Email</span><input name="email" type="email" value="${esc(data.settings.email)}" required></label><label class="field span-2"><span>Club name</span><input name="club" value="${esc(data.settings.club)}" required maxlength="80"></label><label class="field span-2"><span>Club WhatsApp group link (optional)</span><input name="whatsapp" value="${esc(data.settings.whatsapp || "")}" maxlength="200" placeholder="https://chat.whatsapp.com/..."><small class="field-help">Shown to members on The Club page so the chat lives alongside the training.</small></label></div><div class="settings-row"><div><strong>Check-in notifications</strong><p>Show unread check-ins in the notification centre.</p></div><label class="switch"><input type="checkbox" name="checkinAlerts" ${data.settings.checkinAlerts ? "checked" : ""} aria-label="Check-in notifications"><span></span></label></div><div class="settings-row"><div><strong>Club milestone updates</strong><p>Include recent achievements in your notifications.</p></div><label class="switch"><input type="checkbox" name="milestoneAlerts" ${data.settings.milestoneAlerts ? "checked" : ""} aria-label="Club milestone updates"><span></span></label></div><div class="modal-footer"><button class="btn primary" type="submit">Save changes${icon("check")}</button></div></form></section><div class="stack"><section class="panel panel-pad"><span class="activity-symbol">${icon("shield")}</span><h3 style="margin:17px 0 10px">Your working space.</h3><p style="font-size:12px;line-height:1.8" class="muted">Your coach workspace and client accounts share one database. Programme changes and logged sessions are available across devices.</p><p style="font-size:11px;line-height:1.8;margin:13px 0 20px" class="muted">Export your structured records here. Your server’s data folder contains the database and uploaded videos; back up both together.</p>${btn("Export workspace", "export", "download", "full")}<div class="account-actions">${btn("Change password", "change-password", "shield", "full")}${btn("Sign out", "logout", "arrow", "full")}</div></section><div class="tip">${icon("heart")}<div><strong>Built around your coaching.</strong>Start with a client, give them a programme, and keep showing up for each other.</div></div></div></div>`;
+    return `${heading("Your corner of the club.", "A few details to make this workspace yours.", "", "WORKSPACE SETTINGS")}<div class="two-col"><section class="panel"><div class="panel-head"><h2>Coach & club details</h2>${icon("user")}</div><form class="panel-pad" id="settings-form"><div class="form-grid"><label class="field"><span>Your name</span><input name="coach" value="${esc(data.settings.coach)}" required maxlength="80"></label><label class="field"><span>Email</span><input name="email" type="email" value="${esc(data.settings.email)}" required></label><label class="field span-2"><span>Club name</span><input name="club" value="${esc(data.settings.club)}" required maxlength="80"></label><label class="field span-2"><span>Club WhatsApp group link (optional)</span><input name="whatsapp" value="${esc(data.settings.whatsapp || "")}" maxlength="200" placeholder="https://chat.whatsapp.com/..."><small class="field-help">Shown to members on The Club page so the chat lives alongside the training.</small></label></div><label class="field span-2"><span>Default starting programme</span><select name="signupDefaultProgramme"><option value="">— none —</option>${data.programmes.map((p) => `<option value="${esc(p.id)}" ${(data.settings.signupDefaultProgramme || "") === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select><small class="field-help">New sign-ups with no matching programme tag are routed here.</small></label><fieldset style="border:1px solid var(--border,#e5e7eb);border-radius:8px;padding:16px;margin-top:8px"><legend style="font-size:11px;font-weight:600;padding:0 6px;text-transform:uppercase;letter-spacing:.06em">Payment / bank details</legend><div class="form-grid"><label class="field"><span>Bank name</span><input name="bankName" value="${esc((data.settings.bank || {}).name || "")}" maxlength="80" placeholder="e.g. Lloyds Bank"></label><label class="field"><span>Sort code</span><input name="bankSort" value="${esc((data.settings.bank || {}).sort || "")}" maxlength="20" placeholder="00-00-00"></label><label class="field span-2"><span>Account number</span><input name="bankAccount" value="${esc((data.settings.bank || {}).account || "")}" maxlength="20" placeholder="12345678"></label></div></fieldset><div class="settings-row"><div><strong>Check-in notifications</strong><p>Show unread check-ins in the notification centre.</p></div><label class="switch"><input type="checkbox" name="checkinAlerts" ${data.settings.checkinAlerts ? "checked" : ""} aria-label="Check-in notifications"><span></span></label></div><div class="settings-row"><div><strong>Club milestone updates</strong><p>Include recent achievements in your notifications.</p></div><label class="switch"><input type="checkbox" name="milestoneAlerts" ${data.settings.milestoneAlerts ? "checked" : ""} aria-label="Club milestone updates"><span></span></label></div><div class="modal-footer"><button class="btn primary" type="submit">Save changes${icon("check")}</button></div></form></section><div class="stack"><section class="panel panel-pad"><span class="activity-symbol">${icon("shield")}</span><h3 style="margin:17px 0 10px">Your working space.</h3><p style="font-size:12px;line-height:1.8" class="muted">Your coach workspace and client accounts share one database. Programme changes and logged sessions are available across devices.</p><p style="font-size:11px;line-height:1.8;margin:13px 0 20px" class="muted">Export your structured records here. Your server’s data folder contains the database and uploaded videos; back up both together.</p>${btn("Export workspace", "export", "download", "full")}<div class="account-actions">${btn("Change password", "change-password", "shield", "full")}${btn("Sign out", "logout", "arrow", "full")}</div></section><div class="tip">${icon("heart")}<div><strong>Built around your coaching.</strong>Start with a client, give them a programme, and keep showing up for each other.</div></div></div></div>`;
   }
   function openModal(title, subtitle, body, wide = false) {
     if (!$("#modal-root").children.length)
@@ -597,7 +640,7 @@ if (session.user.role === "member") {
     openModal(
       "Good training starts with a plan.",
       "Build a repeatable session, then assign it to your people.",
-      `<form id="programme-form"><div class="form-grid"><label class="field span-2"><span>Programme name</span><input name="name" required maxlength="80" placeholder="e.g. Your next strong chapter"></label><label class="field"><span>Training focus</span><select name="goal"><option>Strength</option><option>Conditioning</option><option>Mobility</option></select></label><label class="field"><span>Duration (weeks)</span><input name="weeks" type="number" min="1" max="52" value="8" required></label><label class="field"><span>Sessions per week</span><input name="frequency" type="number" min="1" max="7" value="3" required></label><label class="field"><span>Assign to a client</span><select name="client"><option value="">Assign later</option>${clientOptions("")}</select></label><label class="field span-2"><span>A short description</span><textarea name="description" required maxlength="300" placeholder="What are we working towards?"></textarea></label></div><p class="section-label">Choose your exercises</p><p class="field-help" style="margin-bottom:13px">Each weekly session uses this exercise list and the prescriptions shown.</p><div class="exercise-picker">${data.exercises.map((e) => `<label class="exercise-option"><input type="checkbox" name="exercises" value="${e.id}"><span>${esc(e.name)}<small class="muted" style="display:block;margin-top:4px">${esc(e.prescription)}</small></span></label>`).join("")}</div>${formFooter("Create programme", "plus")}</form>`,
+      `<form id="programme-form"><div class="form-grid"><label class="field span-2"><span>Programme name</span><input name="name" required maxlength="80" placeholder="e.g. Your next strong chapter"></label><label class="field"><span>Training focus</span><select name="goal"><option>Strength</option><option>Conditioning</option><option>Mobility</option></select></label><label class="field"><span>Duration (weeks)</span><input name="weeks" type="number" min="1" max="52" value="8" required></label><label class="field"><span>Sessions per week</span><input name="frequency" type="number" min="1" max="7" value="3" required></label><label class="field"><span>Assign to a client</span><select name="client"><option value="">Assign later</option>${clientOptions("")}</select></label><label class="field span-2"><span>A short description</span><textarea name="description" required maxlength="300" placeholder="What are we working towards?"></textarea></label></div><p class="section-label">Show at signup for</p><p class="field-help" style="margin-bottom:13px">Tag this programme so it's offered to the right people at sign-up.</p><div class="form-grid" style="margin-bottom:12px"><div class="field span-2"><span style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;display:block;margin-bottom:8px">Goal</span><div class="exercise-picker">${["strength","fitness","mobility","skills","starting"].map((g) => `<label class="exercise-option"><input type="checkbox" name="signupGoals" value="${g}"><span style="text-transform:capitalize">${g}</span></label>`).join("")}</div></div><div class="field span-2"><span style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;display:block;margin-bottom:8px">Level</span><div class="exercise-picker">${["new","returning","experienced"].map((l) => `<label class="exercise-option"><input type="checkbox" name="signupLevels" value="${l}"><span style="text-transform:capitalize">${l}</span></label>`).join("")}</div></div></div><p class="section-label">Choose your exercises</p><p class="field-help" style="margin-bottom:13px">Each weekly session uses this exercise list and the prescriptions shown.</p><div class="exercise-picker">${data.exercises.map((e) => `<label class="exercise-option"><input type="checkbox" name="exercises" value="${e.id}"><span>${esc(e.name)}<small class="muted" style="display:block;margin-top:4px">${esc(e.prescription)}</small></span></label>`).join("")}</div>${formFooter("Create programme", "plus")}</form>`,
       true,
     );
   }
@@ -1072,6 +1115,30 @@ if (session.user.role === "member") {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast("Workspace exported. Keep your backup somewhere safe.");
     },
+    "mark-paid": async (el) => {
+      const c = client(el.dataset.id);
+      if (!c) return;
+      // Seed a payment block if the client has none
+      if (!c.payment || typeof c.payment !== "object") {
+        c.payment = {
+          status: "trial",
+          paidUntil: TODAY,
+          lastPaidAt: null,
+          joinedAt: TODAY,
+          remindersSent: [],
+          lockedAt: null,
+        };
+      }
+      const p = c.payment;
+      const base = parseDateMs(TODAY) > parseDateMs(p.paidUntil) ? TODAY : p.paidUntil;
+      p.paidUntil = addMonthJS(base);
+      p.status = "paid";
+      p.lastPaidAt = TODAY;
+      p.lockedAt = null;
+      await persist();
+      redraw();
+      toast(`${c.name.split(" ")[0]}'s membership extended to ${dateLabel(p.paidUntil, { day: "numeric", month: "short", year: "numeric" })}.`);
+    },
   };
   document.addEventListener("click", async (e) => {
     if (e.target.closest(".skip-link")) {
@@ -1212,6 +1279,8 @@ if (session.user.role === "member") {
           throw Error("Give your programme a name and a short description.");
         if (!selected.length)
           throw Error("Choose at least one exercise for this programme.");
+        const signupGoals = f.getAll("signupGoals");
+        const signupLevels = f.getAll("signupLevels");
         const p = {
           id: id(),
           name: val("name"),
@@ -1224,6 +1293,9 @@ if (session.user.role === "member") {
             id: eid,
             sets: exercise(eid).prescription,
           })),
+          ...(signupGoals.length || signupLevels.length
+            ? { signup: { goals: signupGoals, levels: signupLevels } }
+            : {}),
         };
         data.programmes.push(p);
         if (val("client")) {
@@ -1387,6 +1459,12 @@ if (session.user.role === "member") {
       } else if (form.id === "settings-form") {
         if (!val("coach") || !val("club"))
           throw Error("Add a coach and club name.");
+        const bankName = val("bankName");
+        const bankSort = val("bankSort");
+        const bankAccount = val("bankAccount");
+        const bankObj = (bankName || bankSort || bankAccount)
+          ? { name: bankName, sort: bankSort, account: bankAccount }
+          : undefined;
         data.settings = {
           ...data.settings,
           coach: val("coach"),
@@ -1395,6 +1473,8 @@ if (session.user.role === "member") {
           checkinAlerts: f.has("checkinAlerts"),
           milestoneAlerts: f.has("milestoneAlerts"),
           whatsapp: val("whatsapp"),
+          signupDefaultProgramme: val("signupDefaultProgramme"),
+          ...(bankObj !== undefined ? { bank: bankObj } : {}),
         };
         await persist();
         redraw();

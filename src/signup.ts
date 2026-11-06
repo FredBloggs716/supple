@@ -14,6 +14,10 @@ import {
 } from "./db";
 import { passwordHash } from "./crypto";
 import { text, email, validateWorkspace } from "./validate";
+import { ensurePayment } from "./payment";
+import { pickProgramme } from "./programme-match";
+import { maybeSend } from "./digest";
+import { renderWelcomeEmail } from "./emails/membership";
 import { checkOrigin, sessionCookie } from "./guards";
 import { randomHex } from "./crypto";
 import { today } from "./time";
@@ -71,6 +75,20 @@ export async function signup(req: Request, env: Env): Promise<Response> {
     consent: { acceptedAt: today(), version: 2, age18: true, healthData: true },
     source: "self",
   });
+  const newClient = w.clients[w.clients.length - 1];
+  ensurePayment(newClient, today());
+
+  const GOALS = ["strength", "fitness", "mobility", "skills", "starting"];
+  const LEVELS = ["new", "returning", "experienced"];
+  const goal = GOALS.includes(body.goal) ? body.goal : "starting";
+  const level = LEVELS.includes(body.level) ? body.level : "new";
+  const picked = pickProgramme(w.programmes, goal, level, {
+    defaultId: w.settings.signupDefaultProgramme,
+    seed: w.clients.length,
+  });
+  newClient.programmes = picked ? [picked] : [];
+  delete newClient.programme;
+
   w.activity.unshift({
     id: randomHex(16),
     title: name.split(/\s+/)[0] + " joined the club",
@@ -99,6 +117,11 @@ export async function signup(req: Request, env: Env): Promise<Response> {
     name,
   });
   const { raw } = await createSession(env.DB, uid);
+
+  // Queue welcome email (dormant until EMAILS_LIVE="on" + RESEND_API_KEY are set).
+  const pname = w.programmes.find((p: any) => p.id === newClient.programmes[0])?.name ?? null;
+  await maybeSend(env, address, "Welcome to Social Training Club", renderWelcomeEmail(newClient, pname, w.settings));
+
   return json(
     { ok: true, flagged },
     201,

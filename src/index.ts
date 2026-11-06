@@ -20,6 +20,8 @@ import { uploadVideo, serveVideo } from "./video";
 import { clientAccess } from "./clients";
 import { chat } from "./chat";
 import { runWeeklyDigest, renderMemberEmail, renderCoachEmail, memberStats } from "./digest";
+import { renderWelcomeEmail, renderReminderEmail, renderLockedEmail } from "./emails/membership";
+import { runMembershipDaily } from "./membership";
 import { getWorkspace } from "./db";
 import { analytics } from "./analytics";
 
@@ -56,12 +58,16 @@ export default {
     }
   },
 
-  // Sunday-evening weekly digest (wrangler.toml [triggers]); no-op without
-  // RESEND_API_KEY so the cron is safe to ship ahead of the email setup.
-  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(
-      runWeeklyDigest(env).then((r) => console.log("DIGEST", JSON.stringify(r))),
-    );
+  // Scheduled cron handlers. The Sunday-evening digest fires on "0 18 * * SUN";
+  // the daily membership lifecycle (reminders + lock) fires on "0 7 * * *".
+  // Both are no-ops without RESEND_API_KEY / EMAILS_LIVE, but status transitions
+  // (overdue, locked) always happen.
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (event.cron === "0 18 * * SUN") {
+      ctx.waitUntil(runWeeklyDigest(env).then((r) => console.log("DIGEST", JSON.stringify(r))));
+    } else {
+      ctx.waitUntil(runMembershipDaily(env).then((r) => console.log("MEMBERSHIP", JSON.stringify(r))));
+    }
   },
 };
 
@@ -126,6 +132,30 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   if (path === "/api/chat" && m === "POST") {
     const chatUser = await authenticate(req, env);
     return chat(req, env, chatUser);
+  }
+
+  // Membership lifecycle email preview (coach only). Returns the rendered HTML
+  // for the requested email kind so it can be inspected in the browser.
+  // GET /api/membership/preview?kind=welcome|reminder|locked&client=<id>
+  if (path === "/api/membership/preview" && m === "GET") {
+    await authenticate(req, env, { coach: true });
+    const { w } = await getWorkspace(env.DB);
+    const clientId = url.searchParams.get("client");
+    const client = (clientId ? w.clients.find((x: any) => x.id === clientId) : null) || w.clients[0] || {
+      id: "preview", name: "Preview Member", email: "preview@example.com",
+      programmes: [], notes: [], targets: { calories: 2000, protein: 150, carbs: 200, fat: 60 },
+    };
+    const kind = url.searchParams.get("kind") || "welcome";
+    let html: string;
+    if (kind === "reminder") {
+      html = renderReminderEmail(client, w.settings);
+    } else if (kind === "locked") {
+      html = renderLockedEmail(client, w.settings);
+    } else {
+      const pname = w.programmes.find((p: any) => p.id === (client.programmes || [])[0])?.name ?? null;
+      html = renderWelcomeEmail(client, pname, w.settings);
+    }
+    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
 
   // Weekly digest tools (coach only). Preview renders the email in the browser;
