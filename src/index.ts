@@ -23,6 +23,7 @@ import { runWeeklyDigest, renderMemberEmail, renderCoachEmail, memberStats, mayb
 import { renderWelcomeEmail, renderReminderEmail, renderLockedEmail } from "./emails/membership";
 import { runMembershipDaily } from "./membership";
 import { getWorkspace } from "./db";
+import { timingSafeEqual } from "./crypto";
 import { analytics } from "./analytics";
 
 export type { Env };
@@ -162,7 +163,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   // (re)sends a member their STC welcome email. For members who joined before
   // email delivery was switched on. Sends via maybeSend (dormant unless live).
   if (path === "/api/_admin/send-welcome" && m === "POST") {
-    if (!env.ADMIN_TOKEN || req.headers.get("x-admin-token") !== env.ADMIN_TOKEN) {
+    if (!env.ADMIN_TOKEN || !timingSafeEqual(String(req.headers.get("x-admin-token") ?? ""), env.ADMIN_TOKEN)) {
       return json({ error: "forbidden" }, 403, {}, origin);
     }
     const { w } = await getWorkspace(env.DB);
