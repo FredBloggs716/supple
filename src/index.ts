@@ -19,7 +19,7 @@ import { leaderboard } from "./leaderboard";
 import { uploadVideo, serveVideo } from "./video";
 import { clientAccess } from "./clients";
 import { chat } from "./chat";
-import { runWeeklyDigest, renderMemberEmail, renderCoachEmail, memberStats } from "./digest";
+import { runWeeklyDigest, renderMemberEmail, renderCoachEmail, memberStats, maybeSend } from "./digest";
 import { renderWelcomeEmail, renderReminderEmail, renderLockedEmail } from "./emails/membership";
 import { runMembershipDaily } from "./membership";
 import { getWorkspace } from "./db";
@@ -156,6 +156,22 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
       html = renderWelcomeEmail(client, pname, w.settings);
     }
     return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+  }
+
+  // POST /api/_admin/send-welcome?email=<member> — token-guarded one-shot that
+  // (re)sends a member their STC welcome email. For members who joined before
+  // email delivery was switched on. Sends via maybeSend (dormant unless live).
+  if (path === "/api/_admin/send-welcome" && m === "POST") {
+    if (!env.ADMIN_TOKEN || req.headers.get("x-admin-token") !== env.ADMIN_TOKEN) {
+      return json({ error: "forbidden" }, 403, {}, origin);
+    }
+    const { w } = await getWorkspace(env.DB);
+    const email = (url.searchParams.get("email") || "").toLowerCase();
+    const client = w.clients.find((x: any) => (x.email || "").toLowerCase() === email);
+    if (!client) return json({ error: "no such member" }, 404, {}, origin);
+    const pname = w.programmes.find((p: any) => (client.programmes || []).includes(p.id))?.name ?? null;
+    const sent = await maybeSend(env, client.email, "Welcome to Social Training Club", renderWelcomeEmail(client, pname, w.settings));
+    return json({ sent, to: client.email, programme: pname }, 200, {}, origin);
   }
 
   // Weekly digest tools (coach only). Preview renders the email in the browser;

@@ -17,6 +17,9 @@ export interface Env {
   // Reply-To address used by maybeSend (and therefore all lifecycle emails).
   // Typically the coach's mailbox so member replies reach them directly.
   REPLY_TO?: string;
+  // Admin token guarding one-shot maintenance routes (e.g. re-sending a welcome
+  // to a member who joined before email was switched on). Set as a secret.
+  ADMIN_TOKEN?: string;
 }
 
 // The canonical origin: the configured public origin, else the request's own.
