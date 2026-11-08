@@ -170,9 +170,21 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     const email = (url.searchParams.get("email") || "").toLowerCase();
     const client = w.clients.find((x: any) => (x.email || "").toLowerCase() === email);
     if (!client) return json({ error: "no such member" }, 404, {}, origin);
-    const pname = w.programmes.find((p: any) => (client.programmes || []).includes(p.id))?.name ?? null;
-    const sent = await maybeSend(env, client.email, "Welcome to Social Training Club", renderWelcomeEmail(client, pname, w.settings));
-    return json({ sent, to: client.email, programme: pname }, 200, {}, origin);
+    const kind = url.searchParams.get("kind") || "welcome";
+    let html: string, subject: string;
+    if (kind === "reminder") {
+      html = renderReminderEmail(client, w.settings);
+      subject = "Your £10 membership payment is due";
+    } else if (kind === "locked") {
+      html = renderLockedEmail(client, w.settings);
+      subject = "Your Social Training Club access is paused";
+    } else {
+      const pname = w.programmes.find((p: any) => (client.programmes || []).includes(p.id))?.name ?? null;
+      html = renderWelcomeEmail(client, pname, w.settings);
+      subject = "Welcome to Social Training Club";
+    }
+    const sent = await maybeSend(env, client.email, subject, html);
+    return json({ sent, to: client.email, kind }, 200, {}, origin);
   }
 
   // Weekly digest tools (coach only). Preview renders the email in the browser;
