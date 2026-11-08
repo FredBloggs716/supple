@@ -175,6 +175,35 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     return json({ sent, to: client.email, programme: pname }, 200, {}, origin);
   }
 
+  // GET /api/_admin/email-debug — token-guarded, read-only. Reports which Resend
+  // account/domain the stored key can see (sends nothing), to diagnose dashboard
+  // mismatches (key belonging to a different Resend account than the one viewed).
+  if (path === "/api/_admin/email-debug" && m === "GET") {
+    if (!env.ADMIN_TOKEN || !timingSafeEqual(String(req.headers.get("x-admin-token") ?? ""), env.ADMIN_TOKEN)) {
+      return json({ error: "forbidden" }, 403, {}, origin);
+    }
+    const key = env.RESEND_API_KEY || "";
+    const fingerprint = key ? `${key.slice(0, 8)}…${key.slice(-4)} (len ${key.length})` : "(unset)";
+    let domains: any = null, resendError: any = null;
+    try {
+      const r = await fetch("https://api.resend.com/domains", { headers: { Authorization: `Bearer ${key}` } });
+      domains = { httpStatus: r.status, body: await r.json() };
+    } catch (e: any) {
+      resendError = String(e);
+    }
+    return json(
+      {
+        emailsLive: env.EMAILS_LIVE || null,
+        replyTo: env.REPLY_TO || null,
+        from: env.DIGEST_FROM || "Social Training Club <club@socialtrainingclub.uk> (default)",
+        keyFingerprint: fingerprint,
+        domains,
+        resendError,
+      },
+      200, {}, origin,
+    );
+  }
+
   // Weekly digest tools (coach only). Preview renders the email in the browser;
   // send-test fires the real weekly run immediately so it can be checked end to end.
   if (path === "/api/digest/preview" && m === "GET") {
