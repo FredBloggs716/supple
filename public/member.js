@@ -139,7 +139,8 @@ export function startMemberApp(session) {
     return i < 0 ? p.phases.length - 1 : i;
   };
   const phaseOf = (p) => (p && Array.isArray(p.phases) && p.phases.length ? p.phases[phaseIndex(p)] : null);
-  const pick = (v, p) => (Array.isArray(v) ? v[Math.min(phaseIndex(p), v.length - 1)] : v);
+  // Plans arrive resolved for every week of the block: a list holds one value per week.
+  const pick = (v, p) => (Array.isArray(v) ? v[Math.min(weekNum(p) - 1, v.length - 1)] : v);
   const weekLabel = (p) => `${blockNum(p) > 1 ? "Block " + blockNum(p) + " · " : ""}Week ${weekNum(p)} of ${p.weeks}`;
   function phaseBanner(p) {
     const ph = phaseOf(p);
@@ -164,12 +165,21 @@ export function startMemberApp(session) {
     const known = (id) => data.exercises.find((e) => e.id === id);
     if (sess && Array.isArray(sess.groups)) {
       return sess.groups
-        .map((g) => ({
-          name: g.name,
-          rounds: pick(g.rounds, p),
-          rest: g.rest,
-          items: g.items.map((it) => ({ id: it.id, role: it.role, rx: pick(it.rx, p), ex: known(it.id) })).filter((it) => it.ex),
-        }))
+        .map((g) => {
+          const items = g.items
+            .map((it) => {
+              const id = pick(it.ids ?? it.id, p);
+              return { id, role: it.role, rx: pick(it.rx, p), ex: known(id) };
+            })
+            .filter((it) => it.ex);
+          return {
+            // A main movement paired with its active rest is titled by the movement.
+            name: /^Pairing/.test(g.name) && items[0] ? items[0].ex.name : g.name,
+            rounds: pick(g.rounds, p),
+            rest: g.rest,
+            items,
+          };
+        })
         .filter((g) => g.items.length);
     }
     const list = sess ? sess.exercises : p ? p.exercises : [];

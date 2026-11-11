@@ -114,13 +114,19 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   if (path === "/api/programme-plans" && m === "GET") {
     await authenticate(req, env);
     const { w } = await getWorkspace(env.DB);
-    const copy = { programmes: structuredClone(w.programmes) };
+    // One programme at a time: a full week-by-week plan is sizeable.
+    const id = url.searchParams.get("id") || "";
+    const p = w.programmes.find((x: any) => x.id === id);
+    if (!p) throw new APIError("Programme not found.", 404);
+    const copy = { programmes: [structuredClone(p)] };
     injectProgrammeSessions(copy);
-    const plans: Record<string, unknown> = {};
-    for (const p of copy.programmes) {
-      if (Array.isArray(p.sessions)) plans[p.id] = { sessions: p.sessions, phases: p.phases ?? null, next: p.next ?? null };
-    }
-    return json({ plans }, 200, {}, origin);
+    const built = copy.programmes[0];
+    return json(
+      { plan: Array.isArray(built.sessions) ? { sessions: built.sessions, phases: built.phases ?? null, next: built.next ?? null, weeks: built.weeks } : null },
+      200,
+      {},
+      origin,
+    );
   }
   if (path === "/api/leaderboard" && m === "GET") {
     return leaderboard(req, env, await authenticate(req, env));

@@ -37,12 +37,16 @@ if (session.user.role === "member") {
     );
   let data = session.workspace;
   // Member-facing session plans (read-only), so the coach sees what members see.
-  let plans = {};
-  api("/api/programme-plans")
-    .then((r) => {
-      plans = r.plans || {};
-    })
-    .catch(() => {});
+  // Fetched one programme at a time, the first time it is opened.
+  const plans = {};
+  async function loadPlan(pid) {
+    if (pid in plans) return;
+    try {
+      plans[pid] = (await api("/api/programme-plans?id=" + encodeURIComponent(pid))).plan;
+    } catch {
+      plans[pid] = null;
+    }
+  }
   let revision = session.revision;
   let saving = false;
   // Normalize old-format single programme string to programmes array
@@ -710,10 +714,19 @@ if (session.user.role === "member") {
     if (!plan) return "";
     const phases = Array.isArray(plan.phases) ? plan.phases : [];
     const wk = (ph) => (ph.weeks[0] === ph.weeks[1] ? "Wk " + ph.weeks[0] : "Wk " + ph.weeks[0] + "–" + ph.weeks[1]);
-    const perPhase = (v) =>
-      Array.isArray(v)
-        ? `<span class="rx-phases">${v.map((x, i) => `<span><i>${phases[i] ? wk(phases[i]) : ""}</i> ${esc(String(x))}</span>`).join("")}</span>`
-        : esc(String(v));
+    // A value listed for every week, shown as week ranges where it repeats.
+    const byWeek = (v, show = (x) => esc(String(x))) => {
+      if (!Array.isArray(v)) return show(v);
+      const runs = [];
+      v.forEach((x, i) => {
+        const last = runs[runs.length - 1];
+        if (last && last.x === x) last.to = i + 1;
+        else runs.push({ x, from: i + 1, to: i + 1 });
+      });
+      if (runs.length === 1) return show(runs[0].x);
+      return `<span class="rx-phases">${runs.map((r) => `<span><i>Wk ${r.from === r.to ? r.from : r.from + "–" + r.to}</i> ${show(r.x)}</span>`).join("")}</span>`;
+    };
+    const exName = (id) => esc(exercise(id)?.name || id);
     const list = (label, lines) =>
       lines && lines.length ? `<p class="field-help" style="margin:0 14px 10px"><strong>${label}:</strong> ${lines.map(esc).join(" · ")}</p>` : "";
     const track = phases.length
@@ -721,28 +734,26 @@ if (session.user.role === "member") {
       : "";
     const sessions = plan.sessions
       .map((s, si) => {
-        const body = Array.isArray(s.groups)
-          ? s.groups
-              .map(
-                (g, gi) =>
-                  `<section class="group-card preview"><header><span class="eyebrow">GROUP ${gi + 1}</span><strong>${esc(g.name)}</strong><small>Rounds: ${perPhase(g.rounds)} · ${esc(g.rest)}</small></header>${g.items
-                    .map(
-                      (it) =>
-                        `<div class="workout-row"><div class="workout-main"><div class="workout-title"><span class="role-tag">${esc(it.role)}</span><strong>${esc(exercise(it.id)?.name || it.id)}</strong></div><small>${perPhase(it.rx)}</small></div></div>`,
-                    )
-                    .join("")}</section>`,
-              )
-              .join("")
-          : `<section class="group-card preview">${(s.exercises || [])
-              .map(
-                (it) =>
-                  `<div class="workout-row"><div class="workout-main"><div class="workout-title"><strong>${esc(exercise(it.id)?.name || it.id)}</strong></div><small>${esc(it.sets)}</small></div></div>`,
-              )
-              .join("")}</section>`;
-        return `<details${si === 0 ? " open" : ""}><summary>${esc(s.name)}</summary>${s.focus ? `<p class="field-help" style="margin:0 14px 10px">${esc(s.focus)}</p>` : ""}${list("Warm-up", s.warmup)}${body}${s.finisher ? `<p class="field-help" style="margin:0 14px 10px"><strong>Finisher:</strong> ${perPhase(s.finisher)}</p>` : ""}${list("Cooldown", s.cooldown)}</details>`;
+        const body = (s.groups || [])
+          .map(
+            (g, gi) =>
+              `<section class="group-card preview"><header><span class="eyebrow">GROUP ${gi + 1}</span><strong>${/^Pairing/.test(g.name) ? exName(g.items[0].ids[0]) + " + active rest" : esc(g.name)}</strong><small>Rounds: ${byWeek(g.rounds)} · ${esc(g.rest)}</small></header>${g.items
+                .map((it) => {
+                  const fixed = it.ids.every((x) => x === it.ids[0]);
+                  // Fixed movement: name once, prescription by week. Rotating
+                  // movement: each week's movement with its prescription.
+                  const detail = fixed
+                    ? byWeek(it.rx)
+                    : byWeek(it.ids.map((id, i) => exName(id) + " — " + esc(it.rx[i])), (x) => x);
+                  return `<div class="workout-row"><div class="workout-main"><div class="workout-title"><span class="role-tag">${esc(it.role)}</span><strong>${fixed ? exName(it.ids[0]) : "Changes weekly"}</strong></div><small>${detail}</small></div></div>`;
+                })
+                .join("")}</section>`,
+          )
+          .join("");
+        return `<details${si === 0 ? " open" : ""}><summary>${esc(s.name)}</summary>${s.focus ? `<p class="field-help" style="margin:0 14px 10px">${esc(s.focus)}</p>` : ""}${list("Warm-up", s.warmup)}${body}${s.finisher ? `<p class="field-help" style="margin:0 14px 10px"><strong>Finisher:</strong> ${byWeek(s.finisher)}</p>` : ""}${list("Cooldown", s.cooldown)}</details>`;
       })
       .join("");
-    return `<div class="section-label">What members train</div>${track}<div class="coach-sessions">${sessions}</div>${plan.next ? `<p class="field-help" style="margin-top:12px"><strong>Next step after this block:</strong> ${esc(plan.next)}</p>` : ""}`;
+    return `<div class="section-label">What members train, week by week</div>${track}<div class="coach-sessions">${sessions}</div>${plan.next ? `<p class="field-help" style="margin-top:12px"><strong>Next step after this block:</strong> ${esc(plan.next)}</p>` : ""}`;
   }
   function workoutModal(pid, cid) {
     const p = programme(pid),
@@ -1105,7 +1116,10 @@ if (session.user.role === "member") {
     "create-programme": createProgrammeModal,
     checkins: checkinsModal,
     client: (el) => clientModal(el.dataset.id),
-    programme: (el) => programmeModal(el.dataset.id),
+    programme: async (el) => {
+      await loadPlan(el.dataset.id);
+      programmeModal(el.dataset.id);
+    },
     exercise: (el) => exerciseModal(el.dataset.id),
     workout: (el) => workoutModal(el.dataset.id, el.dataset.client),
     "log-food": foodModal,

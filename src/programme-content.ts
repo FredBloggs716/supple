@@ -530,6 +530,70 @@ export const PROGRAMME_PLANS: Record<string, ProgrammePlan> = {
       },
     ],
   },
+
+  // --------------------------------------------------------------- Conditioning
+  "ap-engine": {
+    next: "Power & Speed, or back to Platform · Strength-Endurance",
+    phases: [
+      P("Paces", 1, 2, "Find paces you can repeat on every rep.", "Hard efforts at 8 out of 10. Shape never fails."),
+      P("Build", 3, 4, "One more rep, a little less rest.", "Hard efforts at 8–9."),
+      P("Peak", 5, 5, "The hardest week. Hold your pace to the last rep.", "Hard efforts at 9."),
+      P("Deload", 6, 6, "Half the work, same speed.", "Effort 6."),
+    ],
+    sessions: [
+      {
+        name: "Session A — Repeat sprints",
+        focus: "Speed first and fresh, then repeat it.",
+        warmup: WARM_SPEED,
+        groups: [
+          G("Primer", 3, "walk back between rounds",
+            I("askip", "Speed", "20 m · tall and springy"),
+            I("codcut", "Agility", ["2 cuts each side · build speed", "2 cuts each side · faster", "3 cuts each side", "2 cuts each side"])),
+          G("Repeat sprints", [2, 2, 3, 1], "3 min between rounds",
+            I("accel", "Main", ["6 × 20 m · go every 45 s", "6 × 20 m · go every 40 s", "6 × 20 m · go every 30 s", "4 × 20 m · go every 45 s"]),
+            I("decelstick", "Braking", ["3 each side · stick the stop", "3 each side", "4 each side", "2 each side"])),
+          G("Flush", 2, "45 s between rounds",
+            I("farmer", "Carry", "40 m · tall, nasal breathing"),
+            I("bearcrawl", "Crawl", "15 m · slow")),
+        ],
+        cooldown: COOL_GENERAL,
+      },
+      {
+        name: "Session B — Intervals",
+        focus: "One machine, hard efforts, honest recoveries.",
+        warmup: WARM_GENERAL,
+        groups: [
+          G("Intervals", [8, 10, 10, 5], "90 s easy between efforts",
+            I("rowerg", "Main", ["30 s hard", "30 s hard", "40 s hard", "30 s steady"]),
+            I("hipcars", "Active rest", "3 each way in the recovery")),
+          G("Trunk", [2, 3, 3, 2], "45 s between rounds",
+            I("pallof", "Core", "10 each side · 2 s hold"),
+            I("suitcase", "Carry", ["25 m each side", "30 m each side", "30 m each side · heavier", "20 m each side"]),
+            I("sideplank", "Hold", ["25 s each side", "30 s each side", "35 s each side", "20 s each side"])),
+          G("Flush", 1, "none",
+            I("bike", "Easy", "5 min · easy spin, nasal breathing")),
+        ],
+        cooldown: COOL_GENERAL,
+      },
+      {
+        name: "Session C — Mixed engine",
+        focus: "Whole-body work that keeps moving.",
+        warmup: WARM_GENERAL,
+        groups: [
+          G("Circuit", [4, 5, 6, 3], "60–90 s between rounds",
+            I("burpee", "Main", ["8 reps · smooth", "10 reps", "12 reps", "6 reps"]),
+            I("swing", "Main", ["12 reps", "15 reps", "15 reps · heavier bell", "10 reps"]),
+            I("wallball", "Main", ["10 reps", "12 reps", "15 reps", "8 reps"]),
+            I("deadbug", "Active rest", "6 each side")),
+          G("Push and carry", [3, 4, 4, 2], "60 s between rounds",
+            I("sled", "Main", ["20 m · steady drive", "20 m · heavier", "25 m · heavier", "15 m"]),
+            I("frontcarry", "Carry", ["25 m", "25 m · heavier", "30 m", "20 m"]),
+            I("shouldercars", "Mobility", "3 each way")),
+        ],
+        cooldown: COOL_GENERAL,
+      },
+    ],
+  },
 };
 
 // Skills programmes keep their own session lists (max holds do not suit
@@ -548,21 +612,387 @@ export function forPhase<T>(value: PerPhase<T>, phase: number): T {
   return value[Math.min(Math.max(phase, 0), value.length - 1)];
 }
 
-// The sessions a member sees: grouped plan flattened into the legacy
-// `exercises` list (week-1 wording) so older code paths keep working, with the
-// full structure alongside for the session screen.
-export function sessionsFor(planId: string): any[] | null {
-  const plan = PROGRAMME_PLANS[planId];
-  if (!plan) return null;
-  return plan.sessions.map((s) => ({
-    name: s.name,
-    focus: s.focus,
-    warmup: s.warmup,
-    cooldown: s.cooldown,
-    finisher: s.finisher ?? null,
-    groups: s.groups,
-    exercises: s.groups.flatMap((g) =>
-      g.items.map((it) => ({ id: it.id, sets: `${forPhase(g.rounds, 0)} × ${forPhase(it.rx, 0)}` })),
-    ),
-  }));
+// ============================================================================
+// Week-by-week build
+//
+// Every programme is delivered as sessions whose content is resolved for each
+// week of the block:
+//   * main movements stay in place so progress can be compared week to week,
+//     and their numbers climb (double progression: up the range, then add load);
+//   * active-rest and accessory movements rotate every week;
+//   * rounds rise through the block and drop in a deload week.
+// The six hand-written plans above are expanded this way; every other
+// programme's older A/B/C list is converted, paired with active rest and given
+// a rotating accessory group.
+// ============================================================================
+
+export interface WeekItem { ids: string[]; role: string; rx: string[] }
+export interface WeekGroup { name: string; rounds: number[]; rest: string; items: WeekItem[] }
+export interface WeekSession {
+  name: string; focus: string; warmup: string[]; cooldown: string[];
+  finisher: string[] | null; groups: WeekGroup[];
+  exercises: { id: string; sets: string }[];
+}
+export interface BuiltPlan { phases: PlanPhase[]; next: string; sessions: WeekSession[] }
+
+// Dose for a rotating movement: kind + low–high. Kinds: r reps, rs reps each
+// side, t seconds, ts seconds each side, d metres, ds metres each side,
+// c circles each way, min minutes.
+const DOSE: Record<string, string> = {
+  deadbug: "rs 6-10", hollow: "t 15-35", sideplank: "ts 15-35", pallof: "rs 8-12", bearcrawl: "d 10-20",
+  hollowrock: "r 8-16", hlr: "r 5-10", abwheel: "r 5-10", archhold: "t 15-30",
+  hipcars: "c 3-5", shouldercars: "c 3-5", ninety: "rs 5-8", catcow: "rs 5-8", anklerock: "rs 8-12",
+  wallslide: "r 6-10", thread: "rs 5-8", couch: "ts 30-45", pigeon: "ts 30-60", deepsquat: "t 30-60",
+  hipairplane: "rs 4-6", scappush: "r 8-12", wristprep: "min 2-3", scappull: "r 5-8",
+  calfraise: "r 10-15", tibraise: "r 12-20", span: "t 20-45", wallsit: "t 25-50", peterson: "rs 8-12",
+  copenhagen: "ts 10-25", stepdown: "rs 5-8",
+  hambridge: "r 8-12", slidercurl: "r 5-8", backext: "r 8-12", slrdl: "rs 5-8", nordic: "r 3-5",
+  splitsquat: "ts 20-40", revlunge: "rs 6-10", stepup: "rs 6-10", latlunge: "rs 5-8", cossack: "rs 4-6",
+  walklunge: "rs 8-12", curtsy: "rs 6-10", skater: "rs 6-10", bss: "rs 5-8",
+  suitcase: "ds 20-30", farmer: "d 30-50", frontcarry: "d 20-30", ohcarry: "ds 15-25",
+  invrow: "r 8-12", dbrow: "rs 8-12", facepull: "r 12-15", pushup: "r 6-12", pikepush: "r 5-8",
+  neck3plane: "c 3-5", elbowcircles: "c 5-8", armcircles: "c 6-10", anklecircles: "c 5-8", kneecircles: "c 5-8",
+  sidebend: "rs 5-8", torsotwist: "rs 6-10", egyptian: "rs 5-8", jeff: "r 4-6", lsit: "t 8-15",
+};
+// Pools run easiest first; a beginner block only draws from the front of each.
+const POOLS: Record<string, string[]> = {
+  rest: ["deadbug", "shouldercars", "hipcars", "wallslide", "ninety", "catcow", "anklerock", "scappush", "tibraise", "thread"],
+  mob: ["hipcars", "shouldercars", "ninety", "catcow", "anklerock", "wallslide", "deepsquat", "thread", "couch", "pigeon", "hipairplane"],
+  core: ["deadbug", "sideplank", "hollow", "pallof", "bearcrawl", "hollowrock", "hlr", "abwheel"],
+  carry: ["suitcase", "farmer", "frontcarry", "ohcarry"],
+  hold: ["splitsquat", "wallsit", "sideplank", "deepsquat", "hollow", "copenhagen"],
+  single: ["stepup", "revlunge", "latlunge", "stepdown", "walklunge", "curtsy", "cossack", "skater", "bss"],
+  ham: ["hambridge", "backext", "slrdl", "slidercurl", "nordic"],
+  tendon: ["calfraise", "tibraise", "wallsit", "span", "peterson", "copenhagen"],
+  range: ["deepsquat", "cossack", "stepdown", "splitsquat", "hipairplane", "jeff"],
+  skillrest: ["shouldercars", "scappush", "wallslide", "thread", "deadbug", "catcow"],
+  skillcore: ["hollow", "archhold", "deadbug", "hollowrock", "sideplank", "lsit"],
+  skillpull: ["scappull", "invrow", "facepull", "scappush", "pushup", "pikepush"],
+  joints: ["neck3plane", "shouldercars", "elbowcircles", "armcircles", "catcow", "sidebend", "torsotwist", "hipcars", "kneecircles", "anklecircles", "egyptian", "ninety"],
+};
+const ROTATING_ROLE: Record<string, string> = {
+  "Active rest": "rest", Mobility: "mob", Core: "core", Carry: "carry", "Anti-rotation": "core", Crawl: "core",
+};
+const ax = (id: string) => "ax-" + id;
+
+function fmtDose(id: string, t: number): string {
+  const spec = DOSE[id.replace(/^ax-/, "")];
+  if (!spec) return "8 reps";
+  const [kind, range] = spec.split(" ");
+  const [lo, hi] = range.split("-").map(Number);
+  let n = lo + (hi - lo) * Math.min(1, Math.max(0, t));
+  n = kind[0] === "t" || kind[0] === "d" ? Math.round(n / 5) * 5 : Math.round(n);
+  n = Math.max(lo, n);
+  switch (kind) {
+    case "rs": return `${n} each side`;
+    case "t": return `${n} s hold`;
+    case "ts": return `${n} s each side`;
+    case "d": return `${n} m`;
+    case "ds": return `${n} m each side`;
+    case "c": return `${n} each way`;
+    case "min": return `${n} min`;
+    default: return `${n} reps`;
+  }
+}
+
+const isDeload = (ph: PlanPhase) => /^(ease|deload|sharpen|express|test)$/i.test(ph.name);
+// For each week: its phase, position within the phase (0..1) and through the
+// loading weeks of the whole block (0..1).
+function weekMap(phases: PlanPhase[], weeks: number) {
+  const loading: number[] = [];
+  for (let w = 1; w <= weeks; w++) {
+    const pi = phaseAt(phases, w);
+    if (!isDeload(phases[pi])) loading.push(w);
+  }
+  return Array.from({ length: weeks }, (_, i) => {
+    const w = i + 1;
+    const pi = phaseAt(phases, w);
+    const ph = phases[pi];
+    const span = ph.weeks[1] - ph.weeks[0];
+    const li = loading.indexOf(w);
+    return {
+      w, pi, deload: isDeload(ph),
+      first: w === ph.weeks[0],
+      inPhase: span > 0 ? (w - ph.weeks[0]) / span : 1,
+      inBlock: li < 0 ? 0 : loading.length > 1 ? li / (loading.length - 1) : 1,
+    };
+  });
+}
+function phaseAt(phases: PlanPhase[], w: number): number {
+  const i = phases.findIndex((ph) => w >= ph.weeks[0] && w <= ph.weeks[1]);
+  return i < 0 ? phases.length - 1 : i;
+}
+
+// Pick a rotating movement for a week without repeating one already in the session.
+function rotate(pool: string[], start: number, used: Set<string>): string {
+  for (let k = 0; k < pool.length; k++) {
+    const id = ax(pool[(start + k) % pool.length]);
+    if (!used.has(id)) return id;
+  }
+  // Pool exhausted for this session: borrow any unused low-cost movement.
+  for (const id of [...POOLS.mob, ...POOLS.rest, ...POOLS.core].map(ax)) if (!used.has(id)) return id;
+  return ax(pool[start % pool.length]);
+}
+
+function finish(name: string, focus: string, warmup: string[], cooldown: string[], finisher: string[] | null, groups: WeekGroup[]): WeekSession {
+  const seen = new Set<string>();
+  const exercises: { id: string; sets: string }[] = [];
+  for (const g of groups) for (const it of g.items) it.ids.forEach((id, wi) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    exercises.push({ id, sets: `${g.rounds[wi]} × ${it.rx[wi]}` });
+  });
+  return { name, focus, warmup, cooldown, finisher, groups, exercises };
+}
+
+// ---- the six hand-written plans --------------------------------------------
+function expandPlan(plan: ProgrammePlan, weeks: number, beginner: boolean, accessoryKind: Kind = "strength"): BuiltPlan {
+  const map = weekMap(plan.phases, weeks);
+  const sessions = plan.sessions.map((s, si) => {
+    const used = map.map(() => new Set<string>());
+    // Fixed movements claim their place first so a rotating one never repeats them.
+    for (const g of s.groups) for (const it of g.items) if (!ROTATING_ROLE[it.role]) used.forEach((u) => u.add(it.id));
+    let slot = 0;
+    const groups = s.groups.map((g) => ({
+      name: g.name,
+      rest: g.rest,
+      rounds: map.map((m) => forPhase(g.rounds, m.pi)),
+      items: g.items.map((it) => {
+        const poolName = ROTATING_ROLE[it.role];
+        if (!poolName) {
+          return {
+            role: it.role,
+            ids: map.map(() => it.id),
+            rx: map.map((m) => {
+              const base = forPhase(it.rx, m.pi);
+              const repeat = !m.first && !m.deload && it.role === "Main";
+              return repeat ? `${base} · a little more than last week` : base;
+            }),
+          };
+        }
+        const full = POOLS[poolName];
+        const pool = beginner ? full.slice(0, Math.max(4, Math.ceil(full.length * 0.6))) : full;
+        const own = it.id.replace(/^ax-/, "");
+        const order = [own, ...pool.filter((x) => x !== own)];
+        const seed = slot++ * 2 + si;
+        const ids = map.map((m, wi) => {
+          const id = m.w === 1 ? it.id : rotate(order, m.w - 1 + seed, used[wi]);
+          used[wi].add(id);
+          return id;
+        });
+        return {
+          role: it.role,
+          ids,
+          rx: map.map((m, wi) => (ids[wi] === it.id ? forPhase(it.rx, m.pi) : fmtDose(ids[wi], m.deload ? 0 : m.inBlock))),
+        };
+      }),
+    }));
+    // Shorter sessions get a closing accessory group that changes every week.
+    if (groups.reduce((n, g) => n + g.items.length, 0) < 10) {
+      const acc = KIND_ACCESSORIES[accessoryKind].map(([role, poolName], k) => {
+        const pool = POOLS[poolName];
+        const ids = map.map((m, wi) => {
+          const id = rotate(pool, m.w - 1 + k * 2 + si * 3, used[wi]);
+          used[wi].add(id);
+          return id;
+        });
+        return { ids, role, rx: ids.map((id, wi) => fmtDose(id, map[wi].deload ? 0 : map[wi].inBlock)) };
+      });
+      groups.push({ name: "Accessories", rest: "45 s between rounds", rounds: map.map((m) => (m.deload ? 1 : m.inBlock >= 0.5 ? 3 : 2)), items: acc });
+    }
+    const finisher = s.finisher ? map.map((m) => forPhase(s.finisher as PerPhase<string>, m.pi)) : null;
+    return finish(s.name, s.focus, s.warmup, s.cooldown, finisher, groups);
+  });
+  return { phases: plan.phases, next: plan.next, sessions };
+}
+
+// ---- every other programme --------------------------------------------------
+export type Kind = "strength" | "conditioning" | "mobility" | "skill" | "joints";
+export interface LegacySession { name: string; exercises: { id: string; sets: string }[] }
+
+function presetPhases(weeks: number, kind: Kind): PlanPhase[] {
+  const cue: Record<Kind, [string, string, string, string]> = {
+    strength: ["Learn each lift at a load you own. Climb the reps week by week.", "Heavier than the last phase. Climb the reps again.", "The hard weeks. Top of every range, extra round where shown.", "Deload. Fewer rounds, lighter, sharp."],
+    conditioning: ["Find paces you can repeat. Finish every session able to do one more round.", "Longer efforts or shorter rests. Same quality.", "The hard weeks. Hold your pace to the last round.", "Deload. Short and easy."],
+    mobility: ["Slow and exact. Find the edge of each range.", "Longer holds, deeper positions, a little load.", "Use the range: move through it under control.", "Easy week. Keep the habit, drop the effort."],
+    skill: ["Clean positions and short holds. Quality over time.", "Longer holds and harder shapes. Stop before form breaks.", "Your best clean efforts. Full rest between attempts.", "Easy week. Half the attempts, crisp shapes."],
+    joints: ["Learn the sequence. Small, smooth circles.", "Bigger circles, slower. Breathe through each one.", "Own the full range of every joint.", "Keep it moving."],
+  };
+  const eff: Record<Kind, [string, string, string, string]> = {
+    strength: ["Effort 6–7. Two or three reps left in every set.", "Effort 7–8. Two reps left.", "Effort 8. One or two reps left, never to failure.", "Effort 5–6."],
+    conditioning: ["Effort 6–7.", "Effort 7–8.", "Effort 8–9 on the hard efforts.", "Effort 5."],
+    mobility: ["Effort 3–4. No pain, no forcing.", "Effort 4–5.", "Effort 5.", "Effort 3."],
+    skill: ["Effort 6. Leave attempts in the tank.", "Effort 7.", "Effort 8, perfect form only.", "Effort 5."],
+    joints: ["Gentle.", "Gentle.", "Gentle.", "Gentle."],
+  };
+  const mk = (name: string, a: number, b: number, k: number): PlanPhase => ({ name, weeks: [a, b], cue: cue[kind][k], effort: eff[kind][k] });
+  if (kind === "joints") {
+    const third = Math.max(1, Math.floor(weeks / 3));
+    return [mk("Learn", 1, third, 0), mk("Smooth", third + 1, third * 2, 1), mk("Own", third * 2 + 1, weeks, 2)];
+  }
+  if (weeks >= 12) return [mk("Base", 1, 3, 0), mk("Ease", 4, 4, 3), mk("Build", 5, 7, 1), mk("Deload", 8, 8, 3), mk("Push", 9, weeks - 1, 2), mk("Test", weeks, weeks, 3)];
+  if (weeks >= 8) return [mk("Base", 1, 3, 0), mk("Build", 4, 6, 1), mk("Push", 7, weeks - 1, 2), mk("Ease", weeks, weeks, 3)];
+  if (weeks >= 6) return [mk("Base", 1, 2, 0), mk("Build", 3, 4, 1), mk("Push", 5, weeks - 1, 2), mk("Ease", weeks, weeks, 3)];
+  if (weeks >= 4) return [mk("Base", 1, 1, 0), mk("Build", 2, 2, 1), mk("Push", 3, weeks - 1, 2), mk("Ease", weeks, weeks, 3)];
+  return [mk("Base", 1, Math.max(1, weeks), 0)];
+}
+
+const TEMPO = /^(\d)-(\d)-([\dX])(?:-(\d))?$/i;
+const REST = /^\d+(?:[–-]\d+)?\s*(?:s|sec|min)$/i;
+// Turn "2–3 × 6–8 · 3-1-1-0 · 90 s" into, for one week, rounds + a plain
+// instruction ("7 reps · 3 s down, 1 s pause, 1 s up") + the rest between rounds.
+function parseLegacy(sets: string) {
+  const m = sets.match(/^\s*(\d+)(?:\s*[–-]\s*(\d+))?\s*(?:sets\s*)?[×x]\s*(.+)$/);
+  const lo = m ? Number(m[1]) : 1;
+  const hi = m ? Number(m[2] || m[1]) : 1;
+  const segs = (m ? m[3] : sets).split("·").map((x) => x.trim()).filter(Boolean);
+  let rest = "";
+  const notes: string[] = [];
+  for (const seg of segs.slice(1)) {
+    const t = seg.match(TEMPO);
+    if (t) notes.push(`${t[1]} s down${t[2] !== "0" ? `, ${t[2]} s pause` : ""}, ${/x/i.test(t[3]) ? "fast" : t[3] + " s"} up`);
+    else if (REST.test(seg) && !rest) rest = seg;
+    else if (!/wave tempo/i.test(seg)) notes.push(seg);
+  }
+  return { lo: Math.min(lo, 8), hi: Math.min(hi, 8), dose: segs[0] || "", notes, rest };
+}
+function doseAt(dose: string, t: number): string {
+  let out = dose.replace(/(\d+)\s*[–-]\s*(\d+)/, (_, a, b) => String(Math.round(Number(a) + (Number(b) - Number(a)) * t)));
+  out = out.replace(/\/(side|leg|arm|dir)\b/g, " each side").replace(/\s*\/\s*round\b/g, " each round").replace(/\bOR\b/g, "or");
+  if (/^\d+$/.test(out)) out += " reps";
+  return out;
+}
+
+const KIND_ACCESSORIES: Record<Kind, [string, string][]> = {
+  strength: [["Accessory", "single"], ["Accessory", "ham"], ["Tendon", "tendon"], ["Core", "core"]],
+  conditioning: [["Accessory", "single"], ["Core", "core"], ["Carry", "carry"]],
+  mobility: [["Range", "range"], ["Mobility", "mob"], ["Core", "core"]],
+  skill: [["Core", "skillcore"], ["Accessory", "skillpull"], ["Mobility", "mob"]],
+  joints: [["Joint", "joints"], ["Joint", "joints"]],
+};
+const KIND_REST: Record<Kind, string | null> = { strength: "rest", conditioning: "rest", skill: "skillrest", mobility: null, joints: null };
+const KIND_NEXT: Record<Kind, string> = {
+  strength: "ask your coach — usually Platform · Strength-Endurance or Triphasic Strength",
+  conditioning: "ask your coach — usually Platform · Strength-Endurance",
+  mobility: "Foundations & Control",
+  skill: "the next level of this skill track when your coach signs you off",
+  joints: "keep it as a daily habit alongside your main block",
+};
+const UNLOADED = new Set([...POOLS.core, "hambridge", "copenhagen"].map(ax));
+const LIGHT = new Set([...POOLS.rest, ...POOLS.mob, ...POOLS.joints, "wristprep"].map(ax));
+
+function convertLegacy(sessions: LegacySession[], weeks: number, kind: Kind, beginner: boolean, phases: PlanPhase[], tempo?: string[]): BuiltPlan {
+  const map = weekMap(phases, weeks);
+  const cap = (name: string) => {
+    const full = POOLS[name];
+    return beginner ? full.slice(0, Math.max(4, Math.ceil(full.length * 0.6))) : full;
+  };
+  const built = sessions.map((s, si) => {
+    const used = map.map(() => new Set<string>(s.exercises.map((e) => e.id)));
+    const groups: WeekGroup[] = [];
+    let slot = 0;
+    const restPool = KIND_REST[kind];
+    let light: WeekItem[] = [];
+    const flushLight = () => {
+      if (!light.length) return;
+      groups.push({ name: "Control and mobility", rest: "move straight on", rounds: map.map((m) => (m.deload ? 1 : 2)), items: light });
+      light = [];
+    };
+    s.exercises.forEach((e, ei) => {
+      // The same movement listed twice in one session is trained once.
+      if (s.exercises.findIndex((x) => x.id === e.id) !== ei) return;
+      const p = parseLegacy(e.sets);
+      const mainLift = /^main lift/i.test(p.dose);
+      const rx = map.map((m) => {
+        const t = m.deload ? 0 : kind === "strength" ? m.inPhase : m.inBlock;
+        const dose = mainLift ? `${[6, 5, 4, 3][Math.min(3, Math.floor(m.pi / 2))]} reps` : doseAt(p.dose, t);
+        const cue = tempo ? [tempo[Math.min(m.pi, tempo.length - 1)]] : [];
+        const note = m.deload
+          ? ["easy"]
+          : kind === "strength" && m.first && m.pi > 0 && !LIGHT.has(e.id) && !UNLOADED.has(e.id)
+            ? ["heavier than last phase"]
+            : [];
+        return [dose, ...(mainLift || /wave/i.test(e.sets) ? cue : []), ...p.notes, ...note].join(" · ");
+      });
+      const item: WeekItem = { ids: map.map(() => e.id), role: LIGHT.has(e.id) ? "Mobility" : "Main", rx };
+      const isLight = LIGHT.has(e.id) || kind === "mobility" || kind === "joints";
+      if (isLight || !restPool) {
+        light.push(item);
+        return;
+      }
+      flushLight();
+      const pool = cap(restPool);
+      const seed = slot++ * 3 + si;
+      const restIds = map.map((m, wi) => {
+        const id = rotate(pool, m.w - 1 + seed, used[wi]);
+        used[wi].add(id);
+        return id;
+      });
+      const rounds = map.map((m) => {
+        const base = mainLift ? 4 : m.deload ? Math.max(1, p.lo - (p.lo === p.hi ? 1 : 0)) : m.inBlock >= 0.5 ? p.hi : p.lo;
+        return mainLift && m.deload ? 2 : Math.max(1, base);
+      });
+      groups.push({
+        name: "",
+        rest: p.rest ? `${p.rest} between rounds` : "rest as needed",
+        rounds,
+        items: [item, { ids: restIds, role: "Active rest", rx: restIds.map((id, wi) => fmtDose(id, map[wi].deload ? 0 : map[wi].inBlock)) }],
+      });
+    });
+    flushLight();
+    // A closing group of accessories that changes every week.
+    const acc = KIND_ACCESSORIES[kind].map(([role, poolName], k) => {
+      const pool = cap(poolName);
+      const ids = map.map((m, wi) => {
+        const id = rotate(pool, m.w - 1 + k * 2 + si * 3, used[wi]);
+        used[wi].add(id);
+        return id;
+      });
+      return { ids, role, rx: ids.map((id, wi) => fmtDose(id, map[wi].deload ? 0 : map[wi].inBlock)) };
+    });
+    groups.push({ name: "Accessories", rest: "45 s between rounds", rounds: map.map((m) => (m.deload ? 1 : m.inBlock >= 0.5 ? 3 : 2)), items: acc });
+    // Name the paired groups after their main movement's position.
+    let n = 0;
+    for (const g of groups) if (!g.name) g.name = `Pairing ${++n}`;
+    const warm = kind === "skill" ? SKILL_WARMUP : kind === "strength" ? WARM_STRENGTH : kind === "joints" ? ["Stand tall, breathe slowly through the nose · 5 breaths"] : WARM_GENERAL;
+    const cool = kind === "skill" ? SKILL_COOLDOWN : kind === "joints" ? ["Shake out and walk · 1 min"] : COOL_GENERAL;
+    return finish(s.name, "", warm, cool, null, groups);
+  });
+  return { phases, next: KIND_NEXT[kind], sessions: built };
+}
+
+const KIND_BY_ID: Record<string, Kind> = {
+  p0: "strength", p1: "strength", p4: "strength", "ap-exstr": "strength",
+  p3: "conditioning", p5: "conditioning", "ap-excon": "conditioning", "ap-engine": "conditioning",
+  p2: "mobility", "ap-mobility": "mobility", "ap-superjoints": "joints",
+};
+const BEGINNER = new Set(["p0", "p2", "p5", "ap-found", "ap-mobility", "ap-superjoints", "ap-hs1", "ap-gym1", "ap-excon", "ap-exstr"]);
+// The strength block runs a long tempo wave with deloads at weeks 4 and 8.
+const P1_PHASES: PlanPhase[] = [
+  { name: "Eccentric", weeks: [1, 3], cue: "Main lifts: 4 seconds down.", effort: "Effort 7. The lowering is the work." },
+  { name: "Ease", weeks: [4, 4], cue: "Deload. Half the rounds, normal tempo.", effort: "Effort 5–6." },
+  { name: "Isometric", weeks: [5, 7], cue: "Main lifts: 2-second pause at the bottom.", effort: "Effort 7–8. Heavier than the eccentric weeks." },
+  { name: "Deload", weeks: [8, 8], cue: "Deload. Half the rounds, normal tempo.", effort: "Effort 5–6." },
+  { name: "Explosive", weeks: [9, 11], cue: "Main lifts: controlled down, fast up.", effort: "Effort 8. Stop when the bar slows." },
+  { name: "Test", weeks: [12, 12], cue: "Three crisp sets on each main lift, then find a strong, clean top set.", effort: "No grinding. A clean best, not a maximum." },
+];
+const P1_TEMPO = ["4 s down", "normal tempo", "2 s pause at the bottom", "normal tempo", "fast up", "fast up"];
+
+const cache = new Map<string, BuiltPlan | null>();
+// The week-by-week plan for a programme, or null if it has no session content.
+export function buildPlan(id: string, weeks: number, legacy: LegacySession[] | undefined): BuiltPlan | null {
+  const key = id + "|" + weeks;
+  if (cache.has(key)) return cache.get(key)!;
+  let plan: BuiltPlan | null = null;
+  const n = Math.max(1, Math.min(52, Math.round(weeks) || 1));
+  if (PROGRAMME_PLANS[id]) {
+    plan = expandPlan(PROGRAMME_PLANS[id], Math.max(n, PROGRAMME_PLANS[id].phases.at(-1)!.weeks[1]), BEGINNER.has(id), id === "ap-engine" ? "conditioning" : "strength");
+  } else if (legacy && legacy.length) {
+    const kind: Kind = KIND_BY_ID[id] ?? (/^ap-(hs|gym)\d/.test(id) ? "skill" : "strength");
+    plan = id === "p1" && n >= 12
+      ? convertLegacy(legacy, n, kind, false, P1_PHASES, P1_TEMPO)
+      : convertLegacy(legacy, n, kind, BEGINNER.has(id), presetPhases(n, kind));
+  }
+  cache.set(key, plan);
+  return plan;
 }
