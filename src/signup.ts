@@ -24,6 +24,20 @@ import { today } from "./time";
 import { turnstileOn, verifyTurnstile } from "./turnstile";
 
 const COLOURS = ["warm", "blue", "sage", "lilac", "pink"];
+const ENTRY_PROGRAMME: Record<string, string> = {
+  strength: "ap-found",
+  fitness: "ap-found",
+  starting: "ap-found",
+  mobility: "ap-mobility",
+  skills: "ap-hs1",
+};
+const GOAL_LABEL: Record<string, string> = {
+  strength: "Build strength",
+  fitness: "Get fitter",
+  mobility: "Move better",
+  skills: "Skills (handstand & gymnastics)",
+  starting: "Just starting out",
+};
 
 export async function signup(req: Request, env: Env): Promise<Response> {
   const origin = publicOrigin(req, env);
@@ -89,10 +103,19 @@ export async function signup(req: Request, env: Env): Promise<Response> {
   const LEVELS = ["new", "returning", "experienced"];
   const goal = GOALS.includes(body.goal) ? body.goal : "starting";
   const level = LEVELS.includes(body.level) ? body.level : "new";
-  const picked = pickProgramme(w.programmes, goal, level, {
-    defaultId: w.settings.signupDefaultProgramme,
-    seed: w.clients.length,
-  });
+  // The pyramid is respected at the door: a self sign-up always starts on an
+  // entry-level block for their goal, whatever experience they claim. The
+  // coach promotes them once they have seen them move. Falls back to the
+  // tag-driven router only if the entry block is not in this club's library.
+  const entryId = ENTRY_PROGRAMME[goal] ?? ENTRY_PROGRAMME.starting;
+  const picked = w.programmes.some((p: any) => p.id === entryId)
+    ? entryId
+    : pickProgramme(w.programmes, goal, level, {
+        defaultId: w.settings.signupDefaultProgramme,
+        seed: w.clients.length,
+      });
+  newClient.goal = GOAL_LABEL[goal] ?? newClient.goal;
+  newClient.experience = level;
   newClient.programmes = picked ? [picked] : [];
   delete newClient.programme;
 

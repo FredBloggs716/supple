@@ -1,6 +1,7 @@
 import { api, logout } from "./auth.js";
 import { icon } from "./icons.js";
 import { TODAY, dayKey, mondayOf, offsetDay } from "./data.js";
+import { setTheme, themeControl } from "./theme.js";
 import { weeklyTests, testByKind, formatResult } from "./tests.js";
 export function startMemberApp(session) {
   let data = session.workspace,
@@ -68,7 +69,7 @@ export function startMemberApp(session) {
   const btn = (label, action, ic = "", cls = "", extra = "") =>
     `<button type="button" class="btn ${cls}" data-member-action="${action}" ${extra}>${ic ? icon(ic) : ""}${esc(label)}</button>`;
   const title = (name, sub, action = "") =>
-    `<div class="page-heading"><div><div class="eyebrow">YOUR PLACE IN THE CLUB</div><h1>${esc(name)}</h1><p>${esc(sub)}</p></div><div class="heading-actions">${action}</div></div>`;
+    `<div class="page-heading"><div><h1>${esc(name)}</h1><p>${esc(sub)}</p></div><div class="heading-actions">${action}</div></div>`;
   const empty = (name, sub, ic = "book") =>
     `<section class="panel"><div class="empty-state">${icon(ic)}<h3>${esc(name)}</h3><p>${esc(sub)}</p></div></section>`;
   const dateLabel = (d) =>
@@ -118,13 +119,84 @@ export function startMemberApp(session) {
       .reduce((a, l) => (!a || l.date < a ? l.date : a), null);
     return mondayOf(first || TODAY);
   };
-  const weekNum = (p) => {
+  const rawWeek = (p) => {
     if (!p) return 1;
     const elapsed = Math.round(
       (new Date(mondayOf(TODAY) + "T12:00:00") - new Date(programmeAnchor(p) + "T12:00:00")) / 86400000,
     );
-    return Math.min(p.weeks, Math.max(1, Math.floor(elapsed / 7) + 1));
+    return Math.max(1, Math.floor(elapsed / 7) + 1);
   };
+  // A block that has run its course repeats (block 2, 3 …) rather than
+  // sticking on its final deload week for ever.
+  const weekNum = (p) => (p ? ((rawWeek(p) - 1) % Math.max(1, p.weeks)) + 1 : 1);
+  const blockNum = (p) => (p ? Math.floor((rawWeek(p) - 1) / Math.max(1, p.weeks)) + 1 : 1);
+  // Week-aware prescriptions: a plan has phases, and a value may be a list
+  // with one entry per phase.
+  const phaseIndex = (p) => {
+    if (!p || !Array.isArray(p.phases) || !p.phases.length) return 0;
+    const wk = weekNum(p);
+    const i = p.phases.findIndex((ph) => wk >= ph.weeks[0] && wk <= ph.weeks[1]);
+    return i < 0 ? p.phases.length - 1 : i;
+  };
+  const phaseOf = (p) => (p && Array.isArray(p.phases) && p.phases.length ? p.phases[phaseIndex(p)] : null);
+  const pick = (v, p) => (Array.isArray(v) ? v[Math.min(phaseIndex(p), v.length - 1)] : v);
+  const weekLabel = (p) => `${blockNum(p) > 1 ? "Block " + blockNum(p) + " · " : ""}Week ${weekNum(p)} of ${p.weeks}`;
+  function phaseBanner(p) {
+    const ph = phaseOf(p);
+    if (!ph) return "";
+    return `<div class="phase-banner"><span class="eyebrow">${esc(weekLabel(p).toUpperCase())} · ${esc(ph.name.toUpperCase())}</span><strong>${esc(ph.cue)}</strong><small>${esc(ph.effort)}</small></div>`;
+  }
+  function phaseTimeline(p) {
+    if (!p || !Array.isArray(p.phases) || !p.phases.length) return "";
+    const now = phaseIndex(p);
+    return `<ol class="phase-track">${p.phases
+      .map(
+        (ph, i) =>
+          `<li class="${i === now ? "now" : i < now ? "past" : ""}"><small>${ph.weeks[0] === ph.weeks[1] ? "Week " + ph.weeks[0] : "Weeks " + ph.weeks[0] + "–" + ph.weeks[1]}</small><strong>${esc(ph.name)}</strong><span>${esc(ph.cue)}</span></li>`,
+      )
+      .join("")}</ol>`;
+  }
+  // ---- sessions as groups ------------------------------------------------------
+  // Every session is shown as groups run for a number of rounds. Grouped plans
+  // arrive that way; older flat lists become one movement per group, with the
+  // rounds read from the "3×8" at the front of the prescription.
+  function sessionGroups(p, sess) {
+    const known = (id) => data.exercises.find((e) => e.id === id);
+    if (sess && Array.isArray(sess.groups)) {
+      return sess.groups
+        .map((g) => ({
+          name: g.name,
+          rounds: pick(g.rounds, p),
+          rest: g.rest,
+          items: g.items.map((it) => ({ id: it.id, role: it.role, rx: pick(it.rx, p), ex: known(it.id) })).filter((it) => it.ex),
+        }))
+        .filter((g) => g.items.length);
+    }
+    const list = sess ? sess.exercises : p ? p.exercises : [];
+    return (list || [])
+      .map((item) => {
+        const m = String(item.sets || "").match(/^\s*(\d+)(?:\s*[–-]\s*(\d+))?\s*[×x]\s*(.*)$/);
+        return {
+          name: "",
+          rounds: m ? Math.min(8, Number(m[2] || m[1])) : 1,
+          rest: "",
+          flat: true,
+          items: [{ id: item.id, role: "", rx: item.sets, target: m ? m[3] : item.sets, ex: known(item.id) }].filter((it) => it.ex),
+        };
+      })
+      .filter((g) => g.items.length);
+  }
+  // What one set of a movement is measured in, and a sensible starting number,
+  // read from the first part of its prescription ("8 reps · 3 s down").
+  function setSpec(item) {
+    const first = String(item.target ?? item.rx ?? "").split("·")[0].toLowerCase();
+    const n = Number((first.match(/\d+(?:\.\d+)?/) || [])[0]) || 0;
+    if (/\bmin\b/.test(first)) return { unit: "min", label: "min", target: n || 5 };
+    if (/\d\s*(?:s|sec|secs|seconds)\b|\bhold\b/.test(first)) return { unit: "sec", label: "sec", target: n || 20 };
+    if (/\d\s*m\b/.test(first)) return { unit: "m", label: "m", target: n || 20 };
+    return { unit: "reps", label: "reps", target: n || 8 };
+  }
+  const sessionMovementIds = (p, sess) => [...new Set(sessionGroups(p, sess).flatMap((g) => g.items.map((it) => it.id)))];
   // Which session definition the k-th training day of the current week shows:
   // the rotation advances straight through the programme's weeks.
   const sessionForSlot = (p, k) => {
@@ -148,7 +220,18 @@ export function startMemberApp(session) {
       const date = offsetDay(mondayOf(TODAY), wd);
       const log = slotLog(p, k, date);
       const done = log && (log.completedCount ?? 1) >= (log.exerciseCount ?? 1);
-      const state = done ? "done" : log ? "started" : date === TODAY ? "today" : date < TODAY ? "missed" : "future";
+      const joined = member()?.joined || "";
+      const state = done
+        ? "done"
+        : log
+          ? "started"
+          : date === TODAY
+            ? "today"
+            : date < TODAY
+              ? date < joined
+                ? "before"
+                : "missed"
+              : "future";
       return { k, date, sess: sessionForSlot(p, k), log, state };
     });
   };
@@ -162,6 +245,7 @@ export function startMemberApp(session) {
       plan7.find((s) => s.state === "missed") ||
       plan7.find((s) => s.state === "future") ||
       plan7.find((s) => s.date === TODAY) ||
+      plan7.filter((s) => s.state !== "before").pop() ||
       plan7[plan7.length - 1]
     );
   };
@@ -333,43 +417,74 @@ export function startMemberApp(session) {
     if (document.visibilityState === "visible") flushQueue();
   });
   function metric(label, value, unit = "") {
-    return `<div class="metric"><small>${esc(label)}</small><strong>${esc(value)} <small>${esc(unit)}</small></strong><span>One step at a time.</span></div>`;
+    return `<div class="metric"><small>${esc(label)}</small><strong>${esc(value)} <small>${esc(unit)}</small></strong></div>`;
   }
-  // Load / reps / Done controls for one movement in the session form.
-  const setInputs = (e, weight, reps, done) =>
-    `<label>Load (kg)<input name="weight-${e.id}" type="number" inputmode="decimal" min="0" max="1000" step="0.5" value="${weight}" aria-label="${esc(e.name)} load in kg"></label><label>Reps<input name="reps-${e.id}" type="number" inputmode="numeric" min="1" max="1000" value="${reps}" aria-label="${esc(e.name)} reps"></label><label class="done-check"><input type="checkbox" name="complete" value="${e.id}"${done ? " checked" : ""}>Done</label>`;
+  // Small video thumbnail that opens the technique guide for a movement.
+  const thumb = (e) => {
+    const m = String(e.videoUrl || "").match(/(?:youtu\.be\/|v=|embed\/|shorts\/)([A-Za-z0-9_-]{11})/);
+    return m
+      ? `<button type="button" class="workout-thumb-btn" data-member-action="exercise" data-id="${e.id}" aria-label="Watch ${esc(e.name)} demonstration"><img src="https://i.ytimg.com/vi/${m[1]}/mqdefault.jpg" alt="" loading="lazy">${icon("play")}</button>`
+      : "";
+  };
+  // ---- rewards ----------------------------------------------------------------
+  // A result beats a personal best when its heaviest set is heavier than any
+  // logged before, or (for unloaded work) the best reps / seconds / metres is
+  // higher. Only movements with history count, so a first session is not a
+  // wall of "bests".
+  function personalBests(entries) {
+    const out = [];
+    for (const en of entries) {
+      const history = data.logs.filter((l) => l.date < TODAY).flatMap((l) => (l.entries || []).filter((x) => x.exercise === en.exercise));
+      if (!history.length) continue;
+      const setsOf = (x) => (Array.isArray(x.sets) && x.sets.length ? x.sets : [{ w: x.weight || 0, v: x.reps || 0 }]);
+      const before = history.flatMap(setsOf);
+      const now = setsOf(en);
+      const name = data.exercises.find((e) => e.id === en.exercise)?.name || "";
+      const topW = Math.max(...now.map((x) => x.w));
+      const oldW = Math.max(...before.map((x) => x.w));
+      const unit = en.unit && en.unit !== "reps" ? " " + en.unit : " reps";
+      if (topW > 0 && topW > oldW) out.push(`${name}: ${topW} kg${oldW ? " (was " + oldW + " kg)" : ""}`);
+      else if (topW === oldW) {
+        const best = (list) => Math.max(...list.filter((x) => x.w === topW).map((x) => x.v));
+        if (best(now) > best(before)) out.push(`${name}: ${topW ? topW + " kg × " : ""}${best(now)}${unit} (was ${best(before)})`);
+      }
+    }
+    return out.slice(0, 4);
+  }
+  function celebrate(done, of, bests) {
+    const full = done >= of;
+    const xp = Math.round(50 * Math.min(1, done / of));
+    modal(
+      full ? "Session complete." : "Progress saved.",
+      full ? "Every movement done. That is how the plan works." : `${done} of ${of} movements. Come back any time today to add the rest.`,
+      `<div class="celebrate${full ? " full" : ""}">${full ? '<div class="confetti" aria-hidden="true">' + "<i></i>".repeat(14) + "</div>" : ""}${ring(done, of, "movements", 132)}<p class="celebrate-xp">+${xp} club points</p>${bests.length ? `<div class="best-list"><span class="eyebrow">PERSONAL BEST${bests.length > 1 ? "S" : ""}</span>${bests.map((b) => `<p>${icon("trophy")}${esc(b)}</p>`).join("")}</div>` : ""}</div><div class="modal-footer">${btn("Done", "close", "check", "primary")}</div>`,
+    );
+    if (full) navigator.vibrate?.([12, 60, 18]);
+  }
   // ---- session draft ----------------------------------------------------------
-  // Ticks and numbers typed into the session form are kept on this device until
-  // they are saved, so closing the form by accident (a stray tap, the back
-  // button, a refresh) never loses a half-entered session.
+  // Everything typed or ticked in the session form is kept on this device until
+  // it is saved, so closing the form by accident (a stray tap, the back button,
+  // a refresh) never loses a half-entered session.
   const DRAFT_KEY = "stc-draft-" + session.user.id;
   const draftId = (form) => `${TODAY}|${form.dataset.programme}|${form.dataset.slot ?? ""}`;
   function saveDraft() {
     const form = $("#member-workout");
     if (!form) return;
     const fields = {};
-    const complete = [];
-    for (const el of form.querySelectorAll("input[name]")) {
-      if (el.name === "complete") {
-        if (el.checked) complete.push(el.value);
+    const checked = [];
+    for (const el of form.querySelectorAll("input[name],select[name],textarea[name]")) {
+      if (el.type === "checkbox" || el.type === "radio") {
+        if (el.checked) checked.push(el.name + "=" + el.value);
       } else fields[el.name] = el.value;
     }
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify({ id: draftId(form), fields, complete }));
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ id: draftId(form), fields, checked }));
     } catch {}
   }
   function clearDraft() {
     try {
       localStorage.removeItem(DRAFT_KEY);
     } catch {}
-  }
-  function editDone(el) {
-    const row = el.closest(".workout-row");
-    const box = el.closest(".set-log");
-    const e = data.exercises.find((x) => x.id === el.dataset.id);
-    if (!row || !box || !e) return;
-    box.innerHTML = setInputs(e, el.dataset.weight, el.dataset.reps, true);
-    row.classList.add("is-done");
   }
   function restoreDraft() {
     const form = $("#member-workout");
@@ -378,48 +493,125 @@ export function startMemberApp(session) {
     try {
       draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
     } catch {}
-    if (!draft || draft.id !== draftId(form)) return;
-    // Movements already saved today only come back as editable if the draft
-    // was part-way through changing them.
-    for (const btn of form.querySelectorAll('[data-member-action="edit-done"]')) {
-      if (("weight-" + btn.dataset.id) in (draft.fields || {})) editDone(btn);
-    }
-    for (const [name, value] of Object.entries(draft.fields || {})) {
-      const input = form.querySelector(`input[name="${CSS.escape(name)}"]`);
-      if (input) input.value = value;
-    }
-    for (const id of draft.complete || []) {
-      const cb = form.querySelector(`input[name="complete"][value="${CSS.escape(id)}"]`);
-      if (cb) {
-        cb.checked = true;
-        cb.closest(".workout-row")?.classList.add("is-done");
+    if (draft && draft.id === draftId(form)) {
+      for (const [name, value] of Object.entries(draft.fields || {})) {
+        const el = form.querySelector(`[name="${CSS.escape(name)}"]`);
+        if (el && el.type !== "checkbox" && el.type !== "radio") el.value = value;
+      }
+      const want = new Set(draft.checked || []);
+      for (const el of form.querySelectorAll("input[type=checkbox][name],input[type=radio][name]")) {
+        if (want.has(el.name + "=" + el.value)) el.checked = true;
       }
     }
+    syncSessionForm();
   }
-  function programmeRows(progArg = null, check = false, slot = null) {
-    const p = progArg || plan();
-    const sess = slot ? slot.sess : currentSession(p);
-    const exerciseList = sess ? sess.exercises : (p ? p.exercises : []);
-    const thumb = (e) => {
-      const m = String(e.videoUrl || "").match(/(?:youtu\.be\/|v=|embed\/|shorts\/)([A-Za-z0-9_-]{11})/);
-      return m
-        ? `<button type="button" class="workout-thumb-btn" data-member-action="exercise" data-id="${e.id}" aria-label="Watch ${esc(e.name)} demonstration"><img src="https://i.ytimg.com/vi/${m[1]}/mqdefault.jpg" alt="" loading="lazy">${icon("play")}</button>`
-        : "";
-    };
+  // Reflect ticks in the form: finished movements, the progress count and the
+  // readiness advice.
+  const FEEL_ADVICE = {
+    1: "Good. Train as written.",
+    2: "Train as written.",
+    3: "Keep the loads, but drop one round from every group.",
+    4: "Do the warm-up and the mobility work only. Skip anything that hurts and send your coach a check-in.",
+  };
+  function syncSessionForm() {
+    const form = $("#member-workout");
+    if (!form) return;
+    let done = 0;
+    const rows = [...form.querySelectorAll(".workout-row")];
+    const seen = new Map();
+    for (const row of rows) {
+      const any = !!row.querySelector(".set-tick:checked");
+      row.classList.toggle("is-done", any);
+      seen.set(row.dataset.ex, seen.get(row.dataset.ex) || any);
+    }
+    for (const v of seen.values()) if (v) done++;
+    const out = form.querySelector(".session-progress");
+    if (out) out.textContent = `${done} of ${seen.size} movements`;
+    const feel = form.querySelector("input[name=feel]:checked")?.value;
+    const advice = form.querySelector(".feel-advice");
+    if (advice) advice.textContent = feel ? FEEL_ADVICE[feel] : "";
+  }
+  const fmtSet = (s, unit) => `${s.w ? s.w + " kg × " : ""}${s.v}${unit === "reps" ? "" : " " + unit}`;
+  // One movement in the session form: its prescription, the technique link and
+  // a row per set. Sets already saved today come back filled in and ticked, so
+  // a result can always be corrected.
+  function movementRow(item, rounds, key, prior, last) {
+    const e = item.ex;
+    const spec = setSpec(item);
+    const unit = prior?.unit || spec.unit;
+    const priorSets = prior ? (Array.isArray(prior.sets) && prior.sets.length ? prior.sets : [{ w: prior.weight, v: prior.reps }]) : [];
+    const lastSets = last ? (Array.isArray(last.sets) && last.sets.length ? last.sets : [{ w: last.weight, v: last.reps }]) : [];
+    const count = Math.max(rounds || 1, priorSets.length);
+    const lastHint = lastSets.length
+      ? `<small class="last-hint">Last time: ${lastSets.map((x) => esc(fmtSet(x, last.unit || "reps"))).join(" · ")}</small>`
+      : "";
+    const sets = Array.from({ length: count }, (_, n) => {
+      const saved = priorSets[n];
+      const before = lastSets[Math.min(n, lastSets.length - 1)];
+      const w = saved ? saved.w || "" : before?.w || "";
+      const v = saved ? saved.v : spec.target;
+      return `<div class="set-row"><span class="set-n">${count > 1 ? "Set " + (n + 1) : "Result"}</span><label><input name="w|${key}|${n}" type="number" inputmode="decimal" min="0" max="1000" step="0.5" value="${w}" placeholder="–" aria-label="${esc(e.name)} set ${n + 1} load in kg"><i>kg</i></label><label><input name="v|${key}|${n}" type="number" inputmode="numeric" min="1" max="100000" value="${v}" aria-label="${esc(e.name)} set ${n + 1} ${spec.label}"><i>${spec.label}</i></label><label class="set-check"><input class="set-tick" type="checkbox" name="d|${key}|${n}" value="1"${saved ? " checked" : ""} aria-label="${esc(e.name)} set ${n + 1} done"><span></span></label></div>`;
+    }).join("");
+    return `<div class="workout-row${priorSets.length ? " is-done" : ""}" data-ex="${esc(e.id)}" data-key="${key}" data-unit="${unit}">${thumb(e)}<div class="workout-main"><div class="workout-title">${item.role ? `<span class="role-tag">${esc(item.role)}</span>` : ""}<strong>${esc(e.name)}</strong></div><small>${esc(item.rx)}${item.rx.includes(e.equipment) ? "" : " · " + esc(e.equipment)}</small><button type="button" class="text-link" style="font-size:10px;margin-top:6px" data-member-action="exercise" data-id="${e.id}">Technique guide${icon("play")}</button></div><div class="set-list">${lastHint}${sets}</div></div>`;
+  }
+  const checklist = (label, lines, open) =>
+    lines && lines.length
+      ? `<details class="session-block"${open ? " open" : ""}><summary>${esc(label)}<small>${lines.length} steps</small></summary><ol>${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ol></details>`
+      : "";
+  // The whole session form body: readiness, warm-up, groups, finisher,
+  // cooldown, effort and notes.
+  function sessionForm(p, sess, slot) {
     const todayLog = slot ? slot.log : p ? data.logs.find((l) => l.date === TODAY && l.programme === p.id) : null;
-    const doneToday = new Map((todayLog?.entries || []).map((en) => [en.exercise, en]));
-    const prev = check ? lastSession(p?.id) : null;
-    const prevEntries = new Map((prev?.entries || []).map((en) => [en.exercise, en]));
-    return exerciseList.map((item, i) => {
-        const e = data.exercises.find((e) => e.id === item.id);
-        // A programme can still point at an exercise that has since been
-        // removed from the library. Skip that row instead of failing the
-        // whole session (which left the member unable to log anything).
-        if (!e) return "";
-        const prior = doneToday.get(e.id);
-        const last = prevEntries.get(e.id);
-        const lastHint = last ? `<small class="field-help" style="margin-top:4px">Last session: ${last.weight} kg × ${last.reps} reps</small>` : "";
-        return `<div class="workout-row"><span class="workout-index">${String(i + 1).padStart(2, "0")}</span>${thumb(e)}<div><strong>${esc(e.name)}</strong><small>${esc(item.sets)} · ${esc(e.equipment)}</small><button type="button" class="text-link" style="font-size:10px;margin-top:7px" data-member-action="exercise" data-id="${e.id}">Technique guide${icon("play")}</button></div>${check ? (prior ? `<div class="set-log"><span class="pill success">Done today · ${prior.weight} kg × ${prior.reps}</span><button type="button" class="text-link" style="font-size:10px;margin-top:6px" data-member-action="edit-done" data-id="${e.id}" data-weight="${Number(prior.weight) || 0}" data-reps="${Number(prior.reps) || 1}" aria-label="Change ${esc(e.name)} result">Change</button></div>` : `<div class="set-log">${lastHint}${setInputs(e, last?.weight ?? 0, last?.reps ?? 10, false)}</div>`) : prior ? `<span class="pill success">Done today</span>` : `<span class="mono">${esc(item.sets)}</span>`}</div>`;
+    const prior = new Map((todayLog?.entries || []).map((en) => [en.exercise, en]));
+    const prev = lastSession(p?.id);
+    const before = new Map((prev?.entries || []).map((en) => [en.exercise, en]));
+    let key = 0;
+    const groups = sessionGroups(p, sess)
+      .map((g, gi) => {
+        const head = g.flat
+          ? ""
+          : `<header><span class="eyebrow">GROUP ${gi + 1}</span><strong>${esc(g.name)}</strong><small>${g.rounds} round${g.rounds === 1 ? "" : "s"}${g.rest ? " · " + esc(g.rest) : ""}${g.items.length > 1 ? " · work down the list, then repeat" : ""}</small></header>`;
+        return `<section class="group-card${g.flat ? " flat" : ""}">${head}${g.items.map((it) => movementRow(it, g.rounds, key++, prior.get(it.id), before.get(it.id))).join("")}</section>`;
+      })
+      .join("");
+    const finisher = sess?.finisher ? pick(sess.finisher, p) : "";
+    const feel = todayLog?.feel;
+    return `${phaseBanner(p)}<fieldset class="feel"><legend>How do you feel today?</legend><div class="feel-options">${[
+      [1, "Fresh"],
+      [2, "Normal"],
+      [3, "Tired"],
+      [4, "Sore or in pain"],
+    ]
+      .map(([v, l]) => `<label><input type="radio" name="feel" value="${v}"${feel === v ? " checked" : ""}><span>${l}</span></label>`)
+      .join("")}</div><p class="feel-advice" role="status"></p></fieldset>${checklist("Warm-up", sess?.warmup, !todayLog)}${groups}${
+      finisher && !/^no finisher/i.test(finisher) ? `<div class="finisher"><span class="eyebrow">FINISHER</span><p>${esc(finisher)}</p></div>` : ""
+    }${checklist("Cooldown", sess?.cooldown, false)}<div class="session-wrap-up"><label class="field"><span>How hard was that? (optional)</span><select name="rpe"><option value="">Choose…</option>${[
+      [4, "4 · easy"],
+      [5, "5 · comfortable"],
+      [6, "6 · working"],
+      [7, "7 · hard, 3 reps left"],
+      [8, "8 · very hard, 2 reps left"],
+      [9, "9 · near limit"],
+      [10, "10 · nothing left"],
+    ]
+      .map(([v, l]) => `<option value="${v}"${todayLog?.rpe === v ? " selected" : ""}>${l}</option>`)
+      .join("")}</select></label><label class="field"><span>Note for your coach (optional)</span><textarea name="note" maxlength="300" rows="2" placeholder="What went well, what hurt, what to change">${esc(todayLog?.note || "")}</textarea></label></div>`;
+  }
+  // Read-only preview of the session that is up next, grouped the way it is trained.
+  function programmeRows(progArg = null) {
+    const p = progArg || plan();
+    const sess = currentSession(p);
+    return sessionGroups(p, sess)
+      .map((g, gi) => {
+        const head = g.flat
+          ? ""
+          : `<header><span class="eyebrow">GROUP ${gi + 1}</span><strong>${esc(g.name)}</strong><small>${g.rounds} round${g.rounds === 1 ? "" : "s"}${g.rest ? " · " + esc(g.rest) : ""}</small></header>`;
+        return `<section class="group-card preview${g.flat ? " flat" : ""}">${head}${g.items
+          .map(
+            (it) =>
+              `<div class="workout-row">${thumb(it.ex)}<div class="workout-main"><div class="workout-title">${it.role ? `<span class="role-tag">${esc(it.role)}</span>` : ""}<strong>${esc(it.ex.name)}</strong></div><small>${esc(it.rx)}</small><button type="button" class="text-link" style="font-size:10px;margin-top:6px" data-member-action="exercise" data-id="${it.ex.id}">Technique guide${icon("play")}</button></div></div>`,
+          )
+          .join("")}</section>`;
       })
       .join("");
   }
@@ -432,14 +624,34 @@ export function startMemberApp(session) {
     const shortName = (s) => esc(String(s?.name || "Session").split("—")[0].trim());
     const dayShort = (d) =>
       new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "Europe/London" }).format(new Date(d + "T12:00:00"));
-    const stateLabel = { done: "Done", started: "In progress", today: "Today", missed: "Catch up", future: "Upcoming" };
+    const stateLabel = { done: "Done", started: "In progress", today: "Today", missed: "Catch up", future: "Upcoming", before: "Before you joined" };
     const chip = (s) => {
-      const open = s.state !== "future";
+      const open = s.state !== "future" && s.state !== "before";
       const tag = open ? "button" : "div";
       const act = open ? ` type="button" data-member-action="start-workout" data-programme="${esc(p.id)}" data-slot="${s.k}"` : "";
       return `<${tag} class="week-chip ${s.state}"${act}><small>${dayShort(s.date)} ${dateLabel(s.date)}</small><strong>${shortName(s.sess)}</strong><span>${s.state === "done" ? icon("checkCircle") : ""}${stateLabel[s.state]}</span></${tag}>`;
     };
-    return `<section class="panel week-strip-panel" style="margin-top:22px"><div class="panel-head"><h2>This week's sessions</h2><span class="week-strip-count">WEEK ${weekNum(p)} OF ${p.weeks}</span></div><div class="week-strip">${plan7.map(chip).join("")}</div><div class="panel-footer"><span>Missed a day? It stays open to catch up all week — a fresh week starts Monday.</span></div></section>`;
+    return `<section class="panel week-strip-panel" style="margin-top:22px"><div class="panel-head"><h2>This week's sessions</h2><span class="week-strip-count">${esc(weekLabel(p).toUpperCase())}</span></div><div class="week-strip">${plan7.map(chip).join("")}</div><div class="panel-footer"><span>Missed a day? It stays open to catch up all week — a fresh week starts Monday.</span></div></section>`;
+  }
+  // Shown once a block has run its full length: what comes next, and the
+  // reminder that the coach decides when to move up.
+  function blockCompleteCard(p) {
+    if (!p || blockNum(p) < 2) return "";
+    return `<section class="panel panel-pad block-complete"><span class="eyebrow">BLOCK COMPLETE</span><h2>You finished ${esc(p.name)}.</h2><p>${p.next ? "Next step: " + esc(p.next) + ". " : ""}Your coach decides when you move up. Until then this block repeats — start each movement a little heavier than last time.</p>${btn("Ask to move up", "checkin", "message", "small")}</section>`;
+  }
+  // Ring showing this week's sessions against the plan.
+  function ring(done, of, label, size = 104) {
+    const r = size / 2 - 8;
+    const c = 2 * Math.PI * r;
+    const pct = of ? Math.min(1, done / of) : 0;
+    return `<div class="ring" style="width:${size}px;height:${size}px"><svg viewBox="0 0 ${size} ${size}" aria-hidden="true"><circle cx="${size / 2}" cy="${size / 2}" r="${r}" class="ring-track"/><circle cx="${size / 2}" cy="${size / 2}" r="${r}" class="ring-fill" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - pct)}" style="--ring-from:${c}"/></svg><div class="ring-label"><strong>${done}<small>/${of}</small></strong><span>${esc(label)}</span></div></div>`;
+  }
+  function weekRing(p) {
+    if (!p) return "";
+    const plan7 = weekPlan(p);
+    const of = plan7.length || trainingDays(p).length;
+    const done = plan7.length ? plan7.filter((s) => s.state === "done" || s.state === "started").length : count();
+    return ring(Math.min(done, of), of, "this week");
   }
   function todayPage() {
     const next = data.sessions
@@ -453,9 +665,28 @@ export function startMemberApp(session) {
       ? ` · ${active.state === "missed" ? "Catch up" : active.date === TODAY ? "Today" : dateLabel(active.date)}: ${active.sess.name}`
       : "";
     const heroSub = p0
-      ? `Week ${wk} of ${p0.weeks} · ${programmeSessions(p0.id) === 1 ? "1 session" : programmeSessions(p0.id) + " sessions"} logged${prevS ? " · Last: " + dateLabel(prevS.date) : ""}${nextLabel}`
+      ? `${weekLabel(p0)}${phaseOf(p0) ? " · " + phaseOf(p0).name + " phase" : ""} · ${programmeSessions(p0.id) === 1 ? "1 session" : programmeSessions(p0.id) + " sessions"} logged${prevS ? " · Last: " + dateLabel(prevS.date) : ""}${nextLabel}`
       : "Your coach will assign your programme here. For now, make yourself at home.";
-    return `${title("Good to see you, " + member().name.split(" ")[0] + ".", "A little consistency. A little support. Your next step is here.", btn("Check in with coach", "checkin", "message", "accent"))}<div class="metrics-grid section-gap">${metric("This week", count(), "sessions")}${metric("Training streak", member().streak, "weeks")}${metric("Club points", xpWeek(), "XP")}</div><div class="hero member-hero"><div><div class="eyebrow">${p0 ? "YOUR TRAINING PLAN" : "A PLACE TO START"}</div><h2>${esc(p0?.name || "Welcome to your club.")}</h2><p>${esc(heroSub)}</p><div class="hero-actions">${p0 ? btn(startLabel(true), "start-workout", "arrow", "white", `data-programme="${p0.id}"`) : btn("Send a check-in", "checkin", "arrow", "white")}</div></div><img src="assets/logo-mark-white.png" class="member-hero-mark" alt=""></div>${weekStripPanel(p0)}<div class="two-col section-gap" style="margin-top:22px"><section class="panel"><div class="panel-head"><h2>Your next session</h2>${icon("calendar")}</div>${next ? `<div class="session-row"><span class="session-time">${esc(next.time)}</span><i class="session-bar"></i><div class="session-info"><strong>${esc(next.name)}</strong><small>${dateLabel(next.date)} · ${next.duration} min · Coach ${esc(next.coach)}</small></div></div>` : '<div class="panel-pad muted">No sessions booked yet. Your coach will add them here.</div>'}<div class="panel-footer"><span>Keep a little space in your week for yourself.</span></div></section><section class="panel"><div class="panel-head"><h2>This week's tests</h2>${icon("target")}</div>${weeklyTests(TODAY)
+    const first = member().name.split(" ")[0];
+    const hour = new Date().getHours();
+    const hello = hour < 12 ? "Morning" : hour < 18 ? "Afternoon" : "Evening";
+    const allDone = p0 && active && active.state === "done";
+    const heroEyebrow = !p0
+      ? "A PLACE TO START"
+      : allDone
+        ? "DONE FOR TODAY"
+        : active?.state === "missed"
+          ? "CATCH UP"
+          : active?.date === TODAY
+            ? "TODAY’S SESSION"
+            : active
+              ? "NEXT SESSION · " + dateLabel(active.date).toUpperCase()
+              : "YOUR TRAINING PLAN";
+    const heroTitle = !p0 ? "Welcome to your club." : active?.sess ? active.sess.name : p0.name;
+    const heroLine = p0
+      ? `${p0.name} · ${weekLabel(p0)}${phaseOf(p0) ? " · " + phaseOf(p0).name + " phase" : ""}`
+      : heroSub;
+    return `<div class="home-greeting"><h1>${hello}, ${esc(first)}.</h1>${btn("Check in", "checkin", "message", "small")}</div><div class="hero member-hero today-hero"><div><div class="eyebrow">${esc(heroEyebrow)}</div><h2>${esc(heroTitle)}</h2><p>${esc(heroLine)}</p><div class="hero-actions">${p0 ? btn(allDone ? "Open today’s session" : startLabel(true), "start-workout", "arrow", "white", `data-programme="${p0.id}"`) : btn("Send a check-in", "checkin", "arrow", "white")}</div></div>${weekRing(p0)}</div>${p0 ? phaseBanner(p0) : ""}${blockCompleteCard(p0)}${weekStripPanel(p0)}<div class="metrics-grid section-gap">${metric("Training streak", member().streak, member().streak === 1 ? "week" : "weeks")}${metric("Club points this week", xpWeek(), "XP")}${metric("Sessions logged", data.logs.length, "")}</div><div class="${next ? "two-col" : ""} section-gap" style="margin-top:22px">${next ? "" : "<!--"}<section class="panel"><div class="panel-head"><h2>Your booked session</h2>${icon("calendar")}</div>${next ? `<div class="session-row"><span class="session-time">${esc(next.time)}</span><i class="session-bar"></i><div class="session-info"><strong>${esc(next.name)}</strong><small>${dateLabel(next.date)} · ${next.duration} min · Coach ${esc(next.coach)}</small></div></div>` : '<div class="panel-pad muted">No sessions booked yet. Your coach will add them here.</div>'}<div class="panel-footer"><span>Keep a little space in your week for yourself.</span></div></section>${next ? "" : "-->"}<section class="panel"><div class="panel-head"><h2>This week's tests</h2>${icon("target")}</div>${weeklyTests(TODAY)
       .map((t) => {
         const mine = data.measures
           .filter((m) => m.kind === t.kind && m.date >= mondayOf(TODAY) && m.date <= TODAY)
@@ -493,11 +724,11 @@ export function startMemberApp(session) {
         const total = programmeSessions(p.id);
         const prev = lastSession(p.id);
         const nextS = currentSession(p);
-        const progressLine = `Week ${wk} of ${p.weeks} · ${total} session${total !== 1 ? "s" : ""} logged${prev ? " · Last: " + dateLabel(prev.date) : ""}${nextS ? " · Next: " + nextS.name : ""}`;
+        const progressLine = `${weekLabel(p)} · ${total} session${total !== 1 ? "s" : ""} logged${prev ? " · Last: " + dateLabel(prev.date) : ""}${nextS ? " · Next: " + nextS.name : ""}`;
         const guideHtml = p.guide
           ? `<details class="coach-guide"><summary>Coach's guide${icon("book")}</summary><p style="font-size:13px;line-height:1.9;margin-bottom:14px">${esc(p.guide.intro)}</p><ol class="technique-list">${(p.guide.tips || []).map((t) => `<li>${esc(t)}</li>`).join("")}</ol></details>`
           : "";
-        html += `<section class="panel" style="margin-bottom:22px"><div class="programme-cover"><span class="eyebrow">YOUR ASSIGNED PROGRAMME</span><img class="cover-mark" src="assets/logo-mark-white.png" alt=""><h3>${esc(p.name)}</h3></div><div class="panel-pad"><p style="font-size:11px;color:var(--muted);margin-bottom:10px">${esc(progressLine)}</p><p style="font-size:13px;line-height:1.8;margin-bottom:14px">${esc(p.description)}</p>${guideHtml}${programmeRows(p)}<div style="margin-top:20px">${btn(startLabel(false, p.id), "start-workout", "play", "accent", `data-programme="${esc(p.id)}"`)}</div></div></section>`;
+        html += `<section class="panel" style="margin-bottom:22px"><div class="programme-cover"><span class="eyebrow">YOUR ASSIGNED PROGRAMME</span><img class="cover-mark" src="assets/logo-mark-white.png" alt=""><h3>${esc(p.name)}</h3></div><div class="panel-pad"><p style="font-size:11px;color:var(--muted);margin-bottom:10px">${esc(progressLine)}</p><p style="font-size:13px;line-height:1.8;margin-bottom:14px">${esc(p.description)}</p>${phaseTimeline(p)}${guideHtml}${nextS ? `<div class="section-label" style="margin-top:18px">Up next · ${esc(nextS.name)}</div>` : ""}${programmeRows(p)}<div style="margin-top:20px">${btn(startLabel(false, p.id), "start-workout", "play", "accent", `data-programme="${esc(p.id)}"`)}</div></div></section>`;
       }
     } else {
       html += empty(
@@ -685,7 +916,7 @@ export function startMemberApp(session) {
     return "";
   }
   function accountPage() {
-    return `${title("Your corner of the club.", "A few details, just for you.")}<div class="two-col"><section class="panel panel-pad"><div class="profile-head">${avatar()}<div><h3>${esc(member().name)}</h3><p>${esc(member().email)}</p></div></div><div class="info-row"><span>Your coach</span><strong>${esc(data.settings.coach)}</strong></div><div class="info-row"><span>Your goal</span><strong>${esc(member().goal)}</strong></div><form id="member-privacy"><div class="settings-row"><div><strong>Join the club leaderboard</strong><p>Share your first name, last initial, attendance and training benchmarks with signed-in club members. Your body weight stays private.</p></div><label class="switch"><input name="optIn" type="checkbox" ${member().leaderboardOptIn ? "checked" : ""} aria-label="Join the club leaderboard"><span></span></label></div><button class="btn primary" type="submit">Save preference${icon("check")}</button></form></section><section class="panel panel-pad"><h2>Your sign-in details</h2><p class="muted" style="font-size:12px;line-height:1.8;margin:13px 0 22px">Your records are shared only with your coach. Sign out when you finish on a shared device.</p><div class="account-actions">${btn("Change password", "password", "shield", "full")}${btn("Sign out", "logout", "arrow", "full")}</div>${installBlock()}</section></div>`;
+    return `${title("Your corner of the club.", "A few details, just for you.")}<div class="two-col"><section class="panel panel-pad"><div class="profile-head">${avatar()}<div><h3>${esc(member().name)}</h3><p>${esc(member().email)}</p></div></div><div class="info-row"><span>Your coach</span><strong>${esc(data.settings.coach)}</strong></div><div class="info-row"><span>Your goal</span><strong>${esc(member().goal)}</strong></div><form id="member-privacy"><div class="settings-row"><div><strong>Join the club leaderboard</strong><p>Share your first name, last initial, attendance and training benchmarks with signed-in club members. Your body weight stays private.</p></div><label class="switch"><input name="optIn" type="checkbox" ${member().leaderboardOptIn ? "checked" : ""} aria-label="Join the club leaderboard"><span></span></label></div><button class="btn primary" type="submit">Save preference${icon("check")}</button></form></section><section class="panel panel-pad"><h2>Your sign-in details</h2><p class="muted" style="font-size:12px;line-height:1.8;margin:13px 0 22px">Your records are shared only with your coach. Sign out when you finish on a shared device.</p><div class="account-actions">${btn("Change password", "password", "shield", "full")}${btn("Sign out", "logout", "arrow", "full")}</div><div class="install-block"><strong>Appearance</strong><p>Dark is easier on the eyes in a dim gym.</p>${themeControl("data-member-action")}</div>${installBlock()}</section></div>`;
   }
   function lockScreen() {
     const bank = data.settings?.bank;
@@ -712,10 +943,13 @@ export function startMemberApp(session) {
   function render() {
     if (data.locked) {
       document.title = "Membership payment due · Social Training Club";
+      document.body.classList.remove("show-ticker");
       $("#app").innerHTML = lockScreen();
       return;
     }
     document.title = `${nav.find((n) => n[0] === route)?.[2]} · Social Training Club`;
+    // The weekly-challenge bar belongs to the club page only.
+    document.body.classList.toggle("show-ticker", route === "club");
     $("#app").innerHTML =
       `<button class="menu-scrim" data-member-action="menu-close" aria-label="Close navigation"></button><aside class="sidebar"><a class="brand" href="#today" data-member-nav="today"><img src="assets/logo-mark.png" alt=""><div class="wordmark">SOCIAL<br>TRAINING CLUB<span>STRONGER TOGETHER</span></div></a><div class="workspace-switch"><span class="workspace-icon">${icon("users")}</span><span><strong>Member workspace</strong><small>${esc(data.settings.club)}</small></span></div><p class="nav-label">YOUR TRAINING</p><nav class="nav-list">${nav.map(([key, ic, name]) => `<button class="nav-link ${key === route ? "active" : ""}" data-member-nav="${key}" ${key === route ? 'aria-current="page"' : ""}>${icon(ic)}${name}</button>`).join("")}</nav><div class="sidebar-bottom"><div class="club-note">${icon("heart")}<strong>Good people. Better together.</strong>Keep showing up. We’re in your corner.</div><button class="coach-profile" data-member-nav="account">${avatar()}<span><strong>${esc(member().name)}</strong><small>Club member</small></span>${icon("chevron")}</button></div></aside><div class="shell"><header class="topbar"><button class="icon-btn mobile-menu" data-member-action="menu" aria-label="Open navigation">${icon("menu")}</button><div class="breadcrumbs"><span>Your club</span>${icon("chevron")}<strong>${nav.find((n) => n[0] === route)?.[2]}</strong></div><button class="icon-btn" data-member-nav="account" aria-label="Your account">${avatar()}</button></header><main class="content" id="main" tabindex="-1">${{ today: todayPage, programme: programmePage, stcprogrammes: stcProgrammesPage, chat: chatPage, nutrition: nutritionPage, progress: progressPage, library: libraryPage, club: clubPage, account: accountPage }[route]()}<footer class="page-footer"><span class="footer-brand"><img src="assets/logo-mark.png" alt="">Social Training Club · Built on showing up.</span><span class="local-status"><i class="dot"></i>Shared with your coach</span></footer></main></div>`;
   }
@@ -749,6 +983,10 @@ export function startMemberApp(session) {
   const actions = {
     logout,
     close,
+    theme: (el) => {
+      setTheme(el.dataset.mode);
+      render();
+    },
     install: async () => {
       const prompt = window.stcInstallPrompt;
       if (!prompt) return;
@@ -796,21 +1034,13 @@ export function startMemberApp(session) {
         activeSlot(p) ||
         null;
       const ws = slot ? slot.sess : currentSession(p);
-      const slotLog0 = slot ? slot.log : data.logs.find((l) => l.date === TODAY && l.programme === p.id);
-      const doneN = slotLog0?.completedCount ?? (slotLog0?.entries?.length || 0);
-      const totalN = (ws ? ws.exercises : p.exercises)?.length || 0;
       const catchUp = slot && slot.state === "missed";
-      const sub = `${p.name}${ws ? " · " + ws.name : ""}${doneN ? ` · ${doneN} of ${totalN} done` : ""}`;
       modal(
         catchUp ? `Catch up — ${dateLabel(slot.date)}’s session.` : "Today’s session.",
-        sub,
-        `<form id="member-workout" data-programme="${esc(p.id)}"${slot ? ` data-slot="${slot.k}"` : ""}><p class="field-help">Enter your load and reps, or tap a movement, to mark it done — then press Save. Your session stays here all day; come back any time to add the rest. The next session unlocks on its day.</p>${programmeRows(p, true, slot)}${footer("Save today’s progress")}</form>`,
+        `${p.name}${ws ? " · " + ws.name : ""}`,
+        `<form id="member-workout" data-programme="${esc(p.id)}"${slot ? ` data-slot="${slot.k}"` : ""}>${ws?.focus ? `<p class="session-focus">${esc(ws.focus)}</p>` : ""}${sessionForm(p, ws, slot)}<div class="session-save"><span class="session-progress" role="status"></span>${footer("Save session")}</div></form>`,
       );
       restoreDraft();
-    },
-    "edit-done": (el) => {
-      editDone(el);
-      saveDraft();
     },
     exercise: (el) => {
       const ex = data.exercises.find((e) => e.id === el.dataset.id);
@@ -884,17 +1114,14 @@ export function startMemberApp(session) {
         $("#main").focus();
         return;
       }
-      // Tapping an exercise row (anywhere but its technique button, thumbnail or
-      // the load/reps inputs) marks that movement complete — the small "Done"
-      // checkbox is easy to miss, so the whole row is the target.
+      // Tapping a movement's name marks every set of it done (or clears them).
       const wrow = e.target.closest("#member-workout .workout-row");
-      if (wrow && !button && !e.target.closest("label,input,button")) {
-        const cb = wrow.querySelector('input[name="complete"]');
-        if (cb) {
-          cb.checked = !cb.checked;
-          wrow.classList.toggle("is-done", cb.checked);
-          saveDraft();
-        }
+      if (wrow && !button && e.target.closest(".workout-title")) {
+        const ticks = [...wrow.querySelectorAll(".set-tick")];
+        const all = ticks.every((t) => t.checked);
+        for (const t of ticks) t.checked = !all;
+        syncSessionForm();
+        saveDraft();
         return;
       }
       if (navEl) {
@@ -916,16 +1143,29 @@ export function startMemberApp(session) {
   document.addEventListener("input", (e) => {
     if (e.target.id === "member-exercise-search")
       $("#member-exercises").innerHTML = exerciseCards(e.target.value);
-    if (e.target.matches('#member-workout input[name="complete"]'))
-      e.target.closest(".workout-row")?.classList.toggle("is-done", e.target.checked);
-    // Entering your load or reps for a movement means you did it — mark the row
-    // done automatically so Save never blocks after you've logged your numbers.
-    if (e.target.matches('#member-workout input[name^="weight-"], #member-workout input[name^="reps-"]')) {
-      const wrow = e.target.closest(".workout-row");
-      const cb = wrow?.querySelector('input[name="complete"]');
-      if (cb && !cb.checked) { cb.checked = true; wrow.classList.add("is-done"); }
+    // Typing a load or a result for a set means you did it: tick that set.
+    if (e.target.matches('#member-workout input[name^="w|"], #member-workout input[name^="v|"]')) {
+      const row = e.target.closest(".set-row");
+      const tick = row?.querySelector(".set-tick");
+      if (tick && e.target.value !== "") tick.checked = true;
+      // A load typed for one set carries down to the later sets still blank
+      // (or still showing the carried value), so it is only typed once.
+      if (e.target.name.startsWith("w|")) {
+        for (let next = row.nextElementSibling; next; next = next.nextElementSibling) {
+          const w = next.querySelector('input[name^="w|"]');
+          if (!w || next.querySelector(".set-tick")?.checked) continue;
+          if (w.value === "" || w.dataset.carried) {
+            w.value = e.target.value;
+            w.dataset.carried = "1";
+          }
+        }
+      }
     }
-    if (e.target.closest("#member-workout")) saveDraft();
+    if (e.target.matches?.(".set-tick") && e.target.checked) navigator.vibrate?.(8);
+    if (e.target.closest("#member-workout")) {
+      syncSessionForm();
+      saveDraft();
+    }
   });
   document.addEventListener("submit", async (e) => {
     const form = e.target;
@@ -942,43 +1182,41 @@ export function startMemberApp(session) {
         if (e.submitter && e.submitter !== submit) return;
         const programmeId = form.dataset.programme || plan()?.id;
         const p = plan(programmeId);
-        const completed = f.getAll("complete");
-        if (!completed.length) {
-          // No checkboxes at all = every movement is already logged today. Don't
-          // dead-end on an error — just close; the session is done.
-          if (!form.querySelector('input[name="complete"]')) {
-            close();
-            toast("This session's already logged today. Nice work.");
-            return;
-          }
-          throw Error("Tap each exercise you did to mark it done, then press Save today’s progress.");
-        }
-        // Members log the scheduled session for a timeline slot (today's, or a
-        // missed one they're catching up). Build entries from the ticked ids
-        // themselves, and report the session's true size for XP accounting.
         const slotK = form.dataset.slot !== undefined && form.dataset.slot !== "" ? Number(form.dataset.slot) : undefined;
         const slot = slotK !== undefined ? weekPlan(p).find((s) => s.k === slotK) : null;
         const sess = slot ? slot.sess : currentSession(p);
-        // Count only movements that can actually be shown and ticked.
-        const total = (sess ? sess.exercises : p?.exercises || []).filter((item) =>
-          data.exercises.some((x) => x.id === item.id),
-        ).length;
+        // Gather every ticked set, movement by movement.
+        const byExercise = new Map();
+        for (const row of form.querySelectorAll(".workout-row")) {
+          const sets = [];
+          for (const tick of row.querySelectorAll(".set-tick:checked")) {
+            const [, key, n] = tick.name.split("|");
+            const w = Number(form.elements[`w|${key}|${n}`]?.value) || 0;
+            const v = Number(form.elements[`v|${key}|${n}`]?.value) || 0;
+            sets.push({ w: Math.min(1000, Math.max(0, w)), v: Math.min(100000, Math.max(1, v)) });
+          }
+          if (!sets.length) continue;
+          const entry = byExercise.get(row.dataset.ex) || { exercise: row.dataset.ex, unit: row.dataset.unit, sets: [] };
+          entry.sets.push(...sets);
+          entry.sets = entry.sets.slice(0, 12);
+          byExercise.set(row.dataset.ex, entry);
+        }
+        const entries = [...byExercise.values()];
+        if (!entries.length) {
+          throw Error("Tick the sets you did, then press Save session.");
+        }
+        const total = sessionMovementIds(p, sess).length;
+        // Personal bests are judged against everything logged before this save.
+        const bests = personalBests(entries);
         await update("workout", {
           programmeId,
           ...(slotK !== undefined ? { session: slotK } : {}),
-          completed,
+          completed: entries.map((en) => en.exercise),
           total,
-          entries: completed.map((id) => {
-            // A cleared or part-filled field must never torpedo the whole save:
-            // blank/invalid numbers fall back to values the server accepts.
-            const wgt = Number(f.get("weight-" + id));
-            const rep = Number(f.get("reps-" + id));
-            return {
-              exercise: id,
-              weight: Number.isFinite(wgt) && wgt >= 0 ? Math.min(1000, wgt) : 0,
-              reps: Number.isFinite(rep) && rep >= 1 ? Math.min(1000, rep) : 1,
-            };
-          }),
+          entries,
+          feel: Number(f.get("feel")) || undefined,
+          rpe: Number(f.get("rpe")) || undefined,
+          note: value("note") || undefined,
         });
         clearDraft();
         close();
@@ -988,13 +1226,9 @@ export function startMemberApp(session) {
             l.programme === programmeId &&
             (slotK !== undefined ? l.session === slotK : l.session === undefined),
         );
-        const doneCount = merged?.completedCount ?? completed.length;
+        const doneCount = merged?.completedCount ?? entries.length;
         const totalCount = merged?.exerciseCount ?? (total || 1);
-        toast(
-          doneCount >= totalCount
-            ? "Full session logged. 50 club points earned."
-            : `Session saved — ${doneCount} of ${totalCount} exercises done today. ${Math.round(50 * (doneCount / totalCount))} club points so far; log the rest later to top it up.`,
-        );
+        celebrate(doneCount, totalCount, bests);
       }
       if (form.id === "member-checkin") {
         await update("checkin", { text: value("text") });
@@ -1121,5 +1355,22 @@ export function startMemberApp(session) {
   });
   go(location.hash.slice(1));
   flushQueue();
+  // First visit, nothing logged yet: three lines on how this works, then train.
+  const WELCOME_KEY = "stc-welcomed-" + session.user.id;
+  let welcomed = true;
+  try {
+    welcomed = !!localStorage.getItem(WELCOME_KEY);
+  } catch {}
+  if (!welcomed && !data.logs.length && !data.locked) {
+    const p = plan();
+    try {
+      localStorage.setItem(WELCOME_KEY, "1");
+    } catch {}
+    modal(
+      `Welcome to the club, ${member().name.split(" ")[0]}.`,
+      "Three things, then you train.",
+      `<ol class="welcome-steps"><li><strong>${p ? "Your block is " + esc(p.name) + "." : "Your coach will set your block."}</strong><span>${p ? `${p.weeks} weeks, ${p.frequency} sessions a week. Everyone starts by building the base. Your coach moves you up when you are ready.` : "Send a check-in to tell them your goals."}</span></li><li><strong>Sessions run in groups.</strong><span>Warm up, then work down each group and repeat it for the rounds shown. Tap any movement for the video. Tick each set as you go, then save.</span></li><li><strong>It gets harder on purpose.</strong><span>The plan changes every couple of weeks. The app always tells you what this week is about and how hard to push.</span></li></ol><div class="modal-footer">${btn("Look around first", "close", "x", "")}${p ? btn("Start my first session", "start-workout", "arrow", "primary", `data-programme="${esc(p.id)}"`) : ""}</div>`,
+    );
+  }
   syncPill();
 }

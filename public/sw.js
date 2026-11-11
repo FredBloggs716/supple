@@ -13,7 +13,7 @@
 //   * It never touches POSTs. Offline logging is queued by member.js.
 //   * It never stores URLs with a query string (invitation links carry a token).
 
-const VERSION = "stc-v1";
+const VERSION = "stc-v2";
 const SHELL = VERSION + "-shell";
 const DATA = VERSION + "-data";
 const SLOW_NETWORK_MS = 4000;
@@ -28,6 +28,7 @@ const PRECACHE = [
   "/icons.js",
   "/tests.js",
   "/ticker.js",
+  "/theme.js",
   "/manifest.webmanifest",
   "/assets/logo-mark.png",
   "/assets/logo-mark-white.png",

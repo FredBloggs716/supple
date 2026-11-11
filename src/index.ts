@@ -24,7 +24,7 @@ import { renderWelcomeEmail, renderReminderEmail, renderLockedEmail } from "./em
 import { runMembershipDaily } from "./membership";
 import { getWorkspace } from "./db";
 import { timingSafeEqual } from "./crypto";
-import { analytics } from "./analytics";
+import { analytics, injectProgrammeSessions } from "./analytics";
 import { twoFactorSetup, twoFactorEnable, twoFactorDisable } from "./totp";
 
 export type { Env };
@@ -108,6 +108,19 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   }
   if (path === "/api/member/actions" && m === "POST") {
     return memberActions(req, env, await authenticate(req, env, { write: true }));
+  }
+  // What members actually train (grouped sessions + weekly phases), keyed by
+  // programme id. Read-only; lets the coach workspace show the member view.
+  if (path === "/api/programme-plans" && m === "GET") {
+    await authenticate(req, env);
+    const { w } = await getWorkspace(env.DB);
+    const copy = { programmes: structuredClone(w.programmes) };
+    injectProgrammeSessions(copy);
+    const plans: Record<string, unknown> = {};
+    for (const p of copy.programmes) {
+      if (Array.isArray(p.sessions)) plans[p.id] = { sessions: p.sessions, phases: p.phases ?? null, next: p.next ?? null };
+    }
+    return json({ plans }, 200, {}, origin);
   }
   if (path === "/api/leaderboard" && m === "GET") {
     return leaderboard(req, env, await authenticate(req, env));

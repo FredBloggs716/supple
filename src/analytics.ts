@@ -6,6 +6,7 @@ import { APIError } from "./http";
 import { today } from "./time";
 import { normalizeClients } from "./validate";
 import { isLocked } from "./payment";
+import { PROGRAMME_PLANS, sessionsFor, SKILL_WARMUP, SKILL_COOLDOWN } from "./programme-content";
 
 const VIDEO_URLS: Record<string, string> = {
   e0:  "https://www.youtube.com/watch?v=Yw3s1JTExkU",
@@ -802,15 +803,33 @@ function injectExerciseVideos(w: any): void {
 // path validates against this union so session logs are not rejected.
 export function programmeExerciseIds(p: any): Set<string> {
   const ids = new Set<string>((p?.exercises || []).map((e: any) => e.id));
-  const sessions = Array.isArray(p?.sessions) ? p.sessions : PROGRAMME_SESSIONS[p?.id] || [];
+  const sessions = Array.isArray(p?.sessions)
+    ? p.sessions
+    : sessionsFor(p?.id) || PROGRAMME_SESSIONS[p?.id] || [];
   for (const s of sessions) for (const e of s.exercises || []) ids.add(e.id);
   return ids;
 }
 
-function injectProgrammeSessions(w: any): void {
+const SKILL_PROGRAMME = /^ap-(hs|gym)\d/;
+
+// What a member trains for each programme. Order of precedence:
+//   1. sessions the coach stored on the programme itself
+//   2. the grouped, week-aware Ascent plan (programme-content.ts)
+//   3. the older flat A/B/C session lists
+// Exported so the coach workspace can show exactly what members see.
+export function injectProgrammeSessions(w: any): void {
   for (const p of w.programmes) {
+    const plan = PROGRAMME_PLANS[p.id];
+    if (!Array.isArray(p.sessions) && plan) {
+      p.sessions = sessionsFor(p.id);
+      p.phases = plan.phases;
+      p.next = plan.next;
+      continue; // the phases carry the coaching notes for these blocks
+    }
     if (!Array.isArray(p.sessions) && PROGRAMME_SESSIONS[p.id]) {
-      p.sessions = PROGRAMME_SESSIONS[p.id];
+      p.sessions = SKILL_PROGRAMME.test(p.id)
+        ? PROGRAMME_SESSIONS[p.id].map((s) => ({ ...s, warmup: SKILL_WARMUP, cooldown: SKILL_COOLDOWN }))
+        : PROGRAMME_SESSIONS[p.id];
     }
     if (!p.guide && PROGRAMME_GUIDES[p.id]) {
       p.guide = PROGRAMME_GUIDES[p.id];

@@ -119,14 +119,24 @@ export function applyMemberAction(w: any, user: UserRow, body: any): void {
       slot = number(body.session, "session", 0, 99);
       if (slot !== Math.trunc(slot)) throw new APIError("Please choose a valid session.");
     }
-    const entries = body.entries ?? [];
-    if (!Array.isArray(entries) || entries.length > 100) throw new APIError("Invalid training log.");
-    for (const entry of entries) {
+    const rawEntries = body.entries ?? [];
+    if (!Array.isArray(rawEntries) || rawEntries.length > 100) throw new APIError("Invalid training log.");
+    const entries = rawEntries.map((entry: any) => {
       if (!entry || typeof entry !== "object" || !completed.includes(entry.exercise)) {
         throw new APIError("Invalid exercise in training log.");
       }
-      number(entry.weight, "working load", 0, 1000);
-      number(entry.reps, "reps", 1, 1000);
+      return cleanEntry(entry);
+    });
+    // Optional session-level notes: how they felt going in, how hard it was.
+    const extras: any = {};
+    if (body.feel !== undefined && body.feel !== null && body.feel !== "") {
+      extras.feel = wholeNumber(body.feel, "readiness", 1, 4);
+    }
+    if (body.rpe !== undefined && body.rpe !== null && body.rpe !== "") {
+      extras.rpe = wholeNumber(body.rpe, "effort", 1, 10);
+    }
+    if (typeof body.note === "string" && body.note.trim()) {
+      extras.note = text(body.note, "session note", 300);
     }
     // Same day + same programme + same timeline slot = ONE session. Logging
     // again later in the day tops up the existing log instead of counting a
@@ -151,6 +161,7 @@ export function applyMemberAction(w: any, user: UserRow, body: any): void {
       for (const id of completed) done.add(id);
       existing.completedCount = done.size;
       existing.exerciseCount = Math.max(done.size, sessionSize);
+      Object.assign(existing, extras);
       upsertSessionFeed(w, cid, p, existing);
     } else {
       w.logs.push({
@@ -164,6 +175,7 @@ export function applyMemberAction(w: any, user: UserRow, body: any): void {
         // Partial sessions earn proportional club points (legacy logs = full).
         completedCount: completed.length,
         exerciseCount: sessionSize,
+        ...extras,
       });
       w.activity.unshift({
         id: randomHex(16),
@@ -229,6 +241,41 @@ export function applyMemberAction(w: any, user: UserRow, body: any): void {
 }
 
 const MEMBER_ACTION_ATTEMPTS = 5;
+const SET_UNITS = new Set(["reps", "sec", "m", "min"]);
+
+function wholeNumber(value: unknown, label: string, min: number, max: number): number {
+  const n = number(value, label, min, max);
+  if (n !== Math.trunc(n)) throw new APIError(`Use a whole number for ${label}.`);
+  return n;
+}
+
+// One logged movement. New clients send every set ({ w: load in kg, v: reps /
+// seconds / metres / minutes }) plus the unit; `weight` and `reps` are always
+// stored too (the heaviest set) so charts, digests and older screens that only
+// know "load × reps" keep working. Only known fields are kept.
+function cleanEntry(entry: any): any {
+  const out: any = { exercise: entry.exercise };
+  if (Array.isArray(entry.sets) && entry.sets.length) {
+    if (entry.sets.length > 12) throw new APIError("Log up to 12 sets per movement.");
+    const sets = entry.sets.map((s: any) => {
+      if (!s || typeof s !== "object") throw new APIError("Invalid set in training log.");
+      return {
+        w: number(s.w ?? 0, "working load", 0, 1000),
+        v: number(s.v, "set result", 1, 100000),
+      };
+    });
+    const unit = SET_UNITS.has(entry.unit) ? entry.unit : "reps";
+    const top = sets.reduce((a: any, b: any) => (b.w > a.w || (b.w === a.w && b.v > a.v) ? b : a));
+    out.sets = sets;
+    out.unit = unit;
+    out.weight = top.w;
+    out.reps = Math.min(1000, top.v);
+  } else {
+    out.weight = number(entry.weight, "working load", 0, 1000);
+    out.reps = number(entry.reps, "reps", 1, 1000);
+  }
+  return out;
+}
 
 export async function memberActions(req: Request, env: Env, user: UserRow): Promise<Response> {
   const origin = publicOrigin(req, env);

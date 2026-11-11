@@ -108,3 +108,22 @@ migration has run.
 - The coach workspace is never stored offline. Signing out clears the member's
   offline copy.
 - Changing `sw.js` caching rules? Bump `VERSION` at the top of the file.
+
+## Release notes: Ascent sessions, per-set logging, entry gate (November 2026)
+
+No database migration. Deploy with `npm test` then `npm run deploy`.
+
+- `src/programme-content.ts` is now the single source of truth for what members
+  train on the six core blocks (Foundations, Tendon, Platform, Triphasic,
+  Kettlebell, Power): warm-up, groups run for rounds, finisher, cooldown, and
+  week-by-week phases. Edit that file to change a block. The other programmes
+  keep their existing session lists in `src/analytics.ts`; handstand and
+  gymnastics sessions now open with wrist prep.
+- The coach's programme view shows "What members train" for every programme
+  (read-only, from `/api/programme-plans`).
+- Logging is per set (load + reps / seconds / metres), with readiness, effort
+  and a note. Older "load x reps" logs still display and chart as before.
+- Self sign-ups always start on an entry block (Foundations; Mobility or
+  Handstand Foundations by goal). Promote members from the Clients page.
+- A block that reaches its last week repeats (shown as "Block 2") and the
+  member is told the next step; it no longer sticks on the deload week.
