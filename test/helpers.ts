@@ -46,7 +46,7 @@ export function cookieFrom(setCookie: string | null): string {
 }
 
 export async function wipe(): Promise<void> {
-  for (const t of ["users", "sessions", "workspace", "invitations", "videos", "events", "attempts"]) {
+  for (const t of ["users", "sessions", "workspace", "invitations", "videos", "events", "attempts", "totp", "recovery_codes"]) {
     await env.DB.prepare(`DELETE FROM ${t}`).run();
   }
 }

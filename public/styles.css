@@ -3883,3 +3883,63 @@ body::after {
 .nav-link:hover {
   transform: translateX(2px);
 }
+
+/* Sign-up honeypot: off-screen for people, visible to form-filling scripts. */
+.hp-field {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.turnstile-box {
+  margin: 12px 0;
+  min-height: 65px;
+}
+.recovery-codes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.recovery-codes code {
+  font-family: "DM Mono", ui-monospace, monospace;
+  font-size: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(0, 44, 140, 0.06);
+  text-align: center;
+  user-select: all;
+}
+
+/* Offline status + install prompt (member app). */
+.offline-pill {
+  position: fixed;
+  left: 50%;
+  /* Top of the screen, under the challenge ticker, clear of toasts. */
+  top: calc(46px + env(safe-area-inset-top, 0px));
+  transform: translateX(-50%);
+  z-index: 190;
+  max-width: calc(100vw - 28px);
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: #0b1533;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 8px 24px rgba(11, 21, 51, 0.28);
+  pointer-events: none;
+}
+.install-block {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid rgba(11, 21, 51, 0.1);
+}
+.install-block p {
+  font-size: 12px;
+  line-height: 1.7;
+  margin: 6px 0 12px;
+  opacity: 0.75;
+}

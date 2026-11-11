@@ -21,6 +21,7 @@ import { renderWelcomeEmail } from "./emails/membership";
 import { checkOrigin, sessionCookie } from "./guards";
 import { randomHex } from "./crypto";
 import { today } from "./time";
+import { turnstileOn, verifyTurnstile } from "./turnstile";
 
 const COLOURS = ["warm", "blue", "sage", "lilac", "pink"];
 
@@ -31,6 +32,12 @@ export async function signup(req: Request, env: Env): Promise<Response> {
   await limitLogin(env.DB, "ip:" + ip, "signup:" + ip);
 
   const body = await readJson(req);
+  // Honeypot: the "hp" field is invisible to people, so only a script
+  // fills it in. Refuse without saying why.
+  if (typeof body.hp === "string" && body.hp.trim()) {
+    throw new APIError("Sign-up could not be completed. Please try again.", 400);
+  }
+  if (turnstileOn(env)) await verifyTurnstile(env.TURNSTILE_SECRET!, body.turnstile, ip);
   const name = text(body.name, "name", 80);
   const address = email(body.email);
   const hashed = await passwordHash(body.password);

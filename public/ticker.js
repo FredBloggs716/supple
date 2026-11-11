@@ -25,7 +25,10 @@ export function mountChallengeTicker() {
     .join("");
   // ...repeated an even number of times so translateX(-50%) loops seamlessly,
   // and wide enough that a half-track always fills the viewport.
-  const run = seq.repeat(12);
+  // Only the first pass is announced; the visual repeats are hidden from
+  // screen readers so the three challenges are not read out twelve times.
+  const hidden = seq.replaceAll('class="ticker-item"', 'class="ticker-item" aria-hidden="true"');
+  const run = seq + hidden.repeat(11);
 
   const bar = document.createElement("div");
   bar.id = "challenge-ticker";

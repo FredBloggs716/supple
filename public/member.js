@@ -1,6 +1,6 @@
 import { api, logout } from "./auth.js";
 import { icon } from "./icons.js";
-import { TODAY, mondayOf, offsetDay } from "./data.js";
+import { TODAY, dayKey, mondayOf, offsetDay } from "./data.js";
 import { weeklyTests, testByKind, formatResult } from "./tests.js";
 export function startMemberApp(session) {
   let data = session.workspace,
@@ -66,7 +66,7 @@ export function startMemberApp(session) {
         .join(""),
     )}</span>`;
   const btn = (label, action, ic = "", cls = "", extra = "") =>
-    `<button class="btn ${cls}" data-member-action="${action}" ${extra}>${ic ? icon(ic) : ""}${esc(label)}</button>`;
+    `<button type="button" class="btn ${cls}" data-member-action="${action}" ${extra}>${ic ? icon(ic) : ""}${esc(label)}</button>`;
   const title = (name, sub, action = "") =>
     `<div class="page-heading"><div><div class="eyebrow">YOUR PLACE IN THE CLUB</div><h1>${esc(name)}</h1><p>${esc(sub)}</p></div><div class="heading-actions">${action}</div></div>`;
   const empty = (name, sub, ic = "book") =>
@@ -188,17 +188,213 @@ export function startMemberApp(session) {
       if (!Array.isArray(c.programmes)) { c.programmes = c.programme ? [c.programme] : []; delete c.programme; }
     }
   }
+  // ---- offline logging ------------------------------------------------------
+  // With no signal, a log is kept on this phone and sent when the connection
+  // returns. Each action already carries a unique key the server de-duplicates
+  // on, so a retry can never double-log.
+  const QUEUEABLE = ["workout", "meal", "water", "result", "checkin"];
+  const QUEUE_KEY = "stc-queue-" + session.user.id;
+  const readQueue = () => {
+    try {
+      const q = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
+      return Array.isArray(q) ? q : [];
+    } catch {
+      return [];
+    }
+  };
+  const writeQueue = (q) => {
+    try {
+      if (q.length) localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+      else localStorage.removeItem(QUEUE_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // api() throws a plain network TypeError (no HTTP status) when there is no
+  // connection; anything with a status reached the server.
+  // A request that hangs on a weak signal is cut off and treated the same way;
+  // if it did reach the server, the retry is recognised by its key.
+  const offlineError = (error) =>
+    !error?.status &&
+    (error instanceof TypeError || ["TimeoutError", "AbortError"].includes(error?.name));
+  const patience = (ms) => (AbortSignal.timeout ? { signal: AbortSignal.timeout(ms) } : {});
+  // navigator.onLine only knows about the device's link (Wi-Fi with no internet
+  // still reads as online), so also remember whether the last send got through.
+  let noSignal = !navigator.onLine;
+  let flushing = false;
+  function syncPill() {
+    const waiting = readQueue().length;
+    let pill = $("#offline-pill");
+    if (!noSignal && !waiting) return pill?.remove();
+    if (!pill) {
+      pill = document.createElement("div");
+      pill.id = "offline-pill";
+      pill.className = "offline-pill";
+      pill.setAttribute("role", "status");
+      document.body.append(pill);
+    }
+    const logs = waiting === 1 ? "1 log" : waiting + " logs";
+    pill.textContent = flushing
+      ? `Sending ${logs} saved on this phone…`
+      : waiting
+        ? `No signal · ${logs} saved on this phone`
+        : "No signal · logs will save on this phone";
+  }
+  async function flushQueue() {
+    if (flushing || !readQueue().length) return syncPill();
+    flushing = true;
+    syncPill();
+    let sent = 0,
+      refused = 0;
+    try {
+      for (let item; (item = readQueue()[0]); ) {
+        try {
+          const res = await api("/api/member/actions", { method: "POST", body: item, ...patience(20000) });
+          data = res.workspace;
+          normalizeMember(data);
+          noSignal = false;
+          sent++;
+        } catch (error) {
+          if (offlineError(error)) noSignal = true;
+          // Still offline, signed out, rate-limited, busy or a server fault:
+          // keep everything and try again later.
+          if (!error.status || [401, 409, 429].includes(error.status) || error.status >= 500) break;
+          // The server understood and said no (e.g. membership paused): this
+          // one can never succeed, so drop it and say so.
+          refused++;
+        }
+        writeQueue(readQueue().slice(1));
+      }
+    } finally {
+      flushing = false;
+      syncPill();
+    }
+    if (sent && !$(".modal") && !document.activeElement?.matches("input,textarea,select")) render();
+    if (refused) {
+      toast(`${refused === 1 ? "A saved log" : refused + " saved logs"} could not be added. Check your recent sessions.`);
+    } else if (sent) {
+      toast(sent === 1 ? "Your saved log has been sent." : `Your ${sent} saved logs have been sent.`);
+    }
+  }
   async function update(action, fields = {}) {
-    const res = await api("/api/member/actions", {
-      method: "POST",
-      body: { action, key: crypto.randomUUID(), ...fields },
-    });
+    const body = { action, key: crypto.randomUUID(), ...fields };
+    let res;
+    try {
+      res = await api("/api/member/actions", {
+        method: "POST",
+        body,
+        ...(QUEUEABLE.includes(action) ? patience(15000) : {}),
+      });
+    } catch (error) {
+      if (!offlineError(error) || !QUEUEABLE.includes(action)) throw error;
+      if (!writeQueue([...readQueue(), body])) throw error;
+      noSignal = true;
+      if (action === "workout") clearDraft(); // it is in the send queue now
+      close();
+      syncPill();
+      toast("No signal. Saved on this phone and it will send when you're back online.");
+      // Stops the caller's own "saved" message; the handlers ignore this.
+      throw Object.assign(new Error("Saved offline."), { queued: true });
+    }
+    noSignal = false;
     data = res.workspace;
     normalizeMember(data);
     render();
+    syncPill();
   }
+  window.addEventListener("online", () => {
+    noSignal = false;
+    flushQueue();
+  });
+  window.addEventListener("offline", () => {
+    noSignal = true;
+    syncPill();
+  });
+  // ---- keep the screen awake while a session is being logged -----------------
+  let wakeLock = null;
+  async function syncWakeLock() {
+    const wanted = !!$("#member-workout") && document.visibilityState === "visible";
+    try {
+      if (wanted && !wakeLock && "wakeLock" in navigator) {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => {
+          wakeLock = null;
+        });
+      } else if (!wanted && wakeLock) {
+        await wakeLock.release();
+      }
+    } catch {
+      /* low battery or unsupported: the session still logs fine */
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    syncWakeLock();
+    if (document.visibilityState === "visible") flushQueue();
+  });
   function metric(label, value, unit = "") {
     return `<div class="metric"><small>${esc(label)}</small><strong>${esc(value)} <small>${esc(unit)}</small></strong><span>One step at a time.</span></div>`;
+  }
+  // Load / reps / Done controls for one movement in the session form.
+  const setInputs = (e, weight, reps, done) =>
+    `<label>Load (kg)<input name="weight-${e.id}" type="number" inputmode="decimal" min="0" max="1000" step="0.5" value="${weight}" aria-label="${esc(e.name)} load in kg"></label><label>Reps<input name="reps-${e.id}" type="number" inputmode="numeric" min="1" max="1000" value="${reps}" aria-label="${esc(e.name)} reps"></label><label class="done-check"><input type="checkbox" name="complete" value="${e.id}"${done ? " checked" : ""}>Done</label>`;
+  // ---- session draft ----------------------------------------------------------
+  // Ticks and numbers typed into the session form are kept on this device until
+  // they are saved, so closing the form by accident (a stray tap, the back
+  // button, a refresh) never loses a half-entered session.
+  const DRAFT_KEY = "stc-draft-" + session.user.id;
+  const draftId = (form) => `${TODAY}|${form.dataset.programme}|${form.dataset.slot ?? ""}`;
+  function saveDraft() {
+    const form = $("#member-workout");
+    if (!form) return;
+    const fields = {};
+    const complete = [];
+    for (const el of form.querySelectorAll("input[name]")) {
+      if (el.name === "complete") {
+        if (el.checked) complete.push(el.value);
+      } else fields[el.name] = el.value;
+    }
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ id: draftId(form), fields, complete }));
+    } catch {}
+  }
+  function clearDraft() {
+    try {
+      localStorage.removeItem(DRAFT_KEY);
+    } catch {}
+  }
+  function editDone(el) {
+    const row = el.closest(".workout-row");
+    const box = el.closest(".set-log");
+    const e = data.exercises.find((x) => x.id === el.dataset.id);
+    if (!row || !box || !e) return;
+    box.innerHTML = setInputs(e, el.dataset.weight, el.dataset.reps, true);
+    row.classList.add("is-done");
+  }
+  function restoreDraft() {
+    const form = $("#member-workout");
+    if (!form) return;
+    let draft;
+    try {
+      draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
+    } catch {}
+    if (!draft || draft.id !== draftId(form)) return;
+    // Movements already saved today only come back as editable if the draft
+    // was part-way through changing them.
+    for (const btn of form.querySelectorAll('[data-member-action="edit-done"]')) {
+      if (("weight-" + btn.dataset.id) in (draft.fields || {})) editDone(btn);
+    }
+    for (const [name, value] of Object.entries(draft.fields || {})) {
+      const input = form.querySelector(`input[name="${CSS.escape(name)}"]`);
+      if (input) input.value = value;
+    }
+    for (const id of draft.complete || []) {
+      const cb = form.querySelector(`input[name="complete"][value="${CSS.escape(id)}"]`);
+      if (cb) {
+        cb.checked = true;
+        cb.closest(".workout-row")?.classList.add("is-done");
+      }
+    }
   }
   function programmeRows(progArg = null, check = false, slot = null) {
     const p = progArg || plan();
@@ -207,7 +403,7 @@ export function startMemberApp(session) {
     const thumb = (e) => {
       const m = String(e.videoUrl || "").match(/(?:youtu\.be\/|v=|embed\/|shorts\/)([A-Za-z0-9_-]{11})/);
       return m
-        ? `<button class="workout-thumb-btn" data-member-action="exercise" data-id="${e.id}" aria-label="Watch ${esc(e.name)} demonstration"><img src="https://i.ytimg.com/vi/${m[1]}/mqdefault.jpg" alt="" loading="lazy">${icon("play")}</button>`
+        ? `<button type="button" class="workout-thumb-btn" data-member-action="exercise" data-id="${e.id}" aria-label="Watch ${esc(e.name)} demonstration"><img src="https://i.ytimg.com/vi/${m[1]}/mqdefault.jpg" alt="" loading="lazy">${icon("play")}</button>`
         : "";
     };
     const todayLog = slot ? slot.log : p ? data.logs.find((l) => l.date === TODAY && l.programme === p.id) : null;
@@ -216,10 +412,14 @@ export function startMemberApp(session) {
     const prevEntries = new Map((prev?.entries || []).map((en) => [en.exercise, en]));
     return exerciseList.map((item, i) => {
         const e = data.exercises.find((e) => e.id === item.id);
+        // A programme can still point at an exercise that has since been
+        // removed from the library. Skip that row instead of failing the
+        // whole session (which left the member unable to log anything).
+        if (!e) return "";
         const prior = doneToday.get(e.id);
         const last = prevEntries.get(e.id);
         const lastHint = last ? `<small class="field-help" style="margin-top:4px">Last session: ${last.weight} kg × ${last.reps} reps</small>` : "";
-        return `<div class="workout-row"><span class="workout-index">${String(i + 1).padStart(2, "0")}</span>${thumb(e)}<div><strong>${esc(e.name)}</strong><small>${esc(item.sets)} · ${esc(e.equipment)}</small><button class="text-link" style="font-size:10px;margin-top:7px" data-member-action="exercise" data-id="${e.id}">Technique guide${icon("play")}</button></div>${check ? (prior ? `<div class="set-log"><span class="pill success">Done today · ${prior.weight} kg × ${prior.reps}</span></div>` : `<div class="set-log">${lastHint}<label>Load (kg)<input name="weight-${e.id}" type="number" min="0" max="1000" step="0.5" value="${last?.weight ?? 0}" aria-label="${esc(e.name)} load in kg"></label><label>Reps<input name="reps-${e.id}" type="number" min="1" max="1000" value="${last?.reps ?? 10}" aria-label="${esc(e.name)} reps"></label><label class="done-check"><input type="checkbox" name="complete" value="${e.id}">Done</label></div>`) : prior ? `<span class="pill success">Done today</span>` : `<span class="mono">${esc(item.sets)}</span>`}</div>`;
+        return `<div class="workout-row"><span class="workout-index">${String(i + 1).padStart(2, "0")}</span>${thumb(e)}<div><strong>${esc(e.name)}</strong><small>${esc(item.sets)} · ${esc(e.equipment)}</small><button type="button" class="text-link" style="font-size:10px;margin-top:7px" data-member-action="exercise" data-id="${e.id}">Technique guide${icon("play")}</button></div>${check ? (prior ? `<div class="set-log"><span class="pill success">Done today · ${prior.weight} kg × ${prior.reps}</span><button type="button" class="text-link" style="font-size:10px;margin-top:6px" data-member-action="edit-done" data-id="${e.id}" data-weight="${Number(prior.weight) || 0}" data-reps="${Number(prior.reps) || 1}" aria-label="Change ${esc(e.name)} result">Change</button></div>` : `<div class="set-log">${lastHint}${setInputs(e, last?.weight ?? 0, last?.reps ?? 10, false)}</div>`) : prior ? `<span class="pill success">Done today</span>` : `<span class="mono">${esc(item.sets)}</span>`}</div>`;
       })
       .join("");
   }
@@ -253,7 +453,7 @@ export function startMemberApp(session) {
       ? ` · ${active.state === "missed" ? "Catch up" : active.date === TODAY ? "Today" : dateLabel(active.date)}: ${active.sess.name}`
       : "";
     const heroSub = p0
-      ? `Week ${wk} of ${p0.weeks} · ${programmeSessions(p0.id)} sessions logged${prevS ? " · Last: " + dateLabel(prevS.date) : ""}${nextLabel}`
+      ? `Week ${wk} of ${p0.weeks} · ${programmeSessions(p0.id) === 1 ? "1 session" : programmeSessions(p0.id) + " sessions"} logged${prevS ? " · Last: " + dateLabel(prevS.date) : ""}${nextLabel}`
       : "Your coach will assign your programme here. For now, make yourself at home.";
     return `${title("Good to see you, " + member().name.split(" ")[0] + ".", "A little consistency. A little support. Your next step is here.", btn("Check in with coach", "checkin", "message", "accent"))}<div class="metrics-grid section-gap">${metric("This week", count(), "sessions")}${metric("Training streak", member().streak, "weeks")}${metric("Club points", xpWeek(), "XP")}</div><div class="hero member-hero"><div><div class="eyebrow">${p0 ? "YOUR TRAINING PLAN" : "A PLACE TO START"}</div><h2>${esc(p0?.name || "Welcome to your club.")}</h2><p>${esc(heroSub)}</p><div class="hero-actions">${p0 ? btn(startLabel(true), "start-workout", "arrow", "white", `data-programme="${p0.id}"`) : btn("Send a check-in", "checkin", "arrow", "white")}</div></div><img src="assets/logo-mark-white.png" class="member-hero-mark" alt=""></div>${weekStripPanel(p0)}<div class="two-col section-gap" style="margin-top:22px"><section class="panel"><div class="panel-head"><h2>Your next session</h2>${icon("calendar")}</div>${next ? `<div class="session-row"><span class="session-time">${esc(next.time)}</span><i class="session-bar"></i><div class="session-info"><strong>${esc(next.name)}</strong><small>${dateLabel(next.date)} · ${next.duration} min · Coach ${esc(next.coach)}</small></div></div>` : '<div class="panel-pad muted">No sessions booked yet. Your coach will add them here.</div>'}<div class="panel-footer"><span>Keep a little space in your week for yourself.</span></div></section><section class="panel"><div class="panel-head"><h2>This week's tests</h2>${icon("target")}</div>${weeklyTests(TODAY)
       .map((t) => {
@@ -470,8 +670,22 @@ export function startMemberApp(session) {
     }, 0);
     return `${title("Victor", "Ask anything about your training, the programmes or how the app works.")}<div class="chat-wrap"><div class="chat-messages" id="chat-msgs">${chatBubbles()}</div><form class="chat-input-row" id="chat-form"><input class="chat-input" id="chat-input" type="text" placeholder="Ask Victor…" autocomplete="off" maxlength="500" required><button class="btn accent" type="submit" id="chat-send">Send</button></form></div>`;
   }
+  // "Add to home screen": a button where the browser offers one (Android,
+  // Chrome, Edge), a one-line how-to on iPhone/iPad, nothing once installed.
+  function installBlock() {
+    const installed =
+      window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone;
+    if (installed) return "";
+    if (window.stcInstallPrompt) {
+      return `<div class="install-block"><strong>Put the club on your home screen</strong><p>Opens like an app, and your programme loads even with no signal.</p>${btn("Install the app", "install", "download", "full")}</div>`;
+    }
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
+      return `<div class="install-block"><strong>Put the club on your home screen</strong><p>In Safari, tap Share, then “Add to Home Screen”. It opens like an app, and your programme loads even with no signal.</p></div>`;
+    }
+    return "";
+  }
   function accountPage() {
-    return `${title("Your corner of the club.", "A few details, just for you.")}<div class="two-col"><section class="panel panel-pad"><div class="profile-head">${avatar()}<div><h3>${esc(member().name)}</h3><p>${esc(member().email)}</p></div></div><div class="info-row"><span>Your coach</span><strong>${esc(data.settings.coach)}</strong></div><div class="info-row"><span>Your goal</span><strong>${esc(member().goal)}</strong></div><form id="member-privacy"><div class="settings-row"><div><strong>Join the club leaderboard</strong><p>Share your first name, last initial, attendance and training benchmarks with signed-in club members. Your body weight stays private.</p></div><label class="switch"><input name="optIn" type="checkbox" ${member().leaderboardOptIn ? "checked" : ""} aria-label="Join the club leaderboard"><span></span></label></div><button class="btn primary" type="submit">Save preference${icon("check")}</button></form></section><section class="panel panel-pad"><h2>Your sign-in details</h2><p class="muted" style="font-size:12px;line-height:1.8;margin:13px 0 22px">Your records are shared only with your coach. Sign out when you finish on a shared device.</p><div class="account-actions">${btn("Change password", "password", "shield", "full")}${btn("Sign out", "logout", "arrow", "full")}</div></section></div>`;
+    return `${title("Your corner of the club.", "A few details, just for you.")}<div class="two-col"><section class="panel panel-pad"><div class="profile-head">${avatar()}<div><h3>${esc(member().name)}</h3><p>${esc(member().email)}</p></div></div><div class="info-row"><span>Your coach</span><strong>${esc(data.settings.coach)}</strong></div><div class="info-row"><span>Your goal</span><strong>${esc(member().goal)}</strong></div><form id="member-privacy"><div class="settings-row"><div><strong>Join the club leaderboard</strong><p>Share your first name, last initial, attendance and training benchmarks with signed-in club members. Your body weight stays private.</p></div><label class="switch"><input name="optIn" type="checkbox" ${member().leaderboardOptIn ? "checked" : ""} aria-label="Join the club leaderboard"><span></span></label></div><button class="btn primary" type="submit">Save preference${icon("check")}</button></form></section><section class="panel panel-pad"><h2>Your sign-in details</h2><p class="muted" style="font-size:12px;line-height:1.8;margin:13px 0 22px">Your records are shared only with your coach. Sign out when you finish on a shared device.</p><div class="account-actions">${btn("Change password", "password", "shield", "full")}${btn("Sign out", "logout", "arrow", "full")}</div>${installBlock()}</section></div>`;
   }
   function lockScreen() {
     const bank = data.settings?.bank;
@@ -519,6 +733,7 @@ export function startMemberApp(session) {
       `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="member-dialog-title"><header class="modal-head"><div><h2 id="member-dialog-title">${esc(title)}</h2><p>${esc(sub)}</p></div><button class="icon-btn" data-member-action="close" aria-label="Close dialog">${icon("x")}</button></header><div class="modal-body">${body}</div></section></div>`;
     document.body.classList.add("body-lock");
     ($(".modal input") || $(".modal textarea") || $(".modal button"))?.focus();
+    syncWakeLock();
   }
   function close() {
     const focus = modalFocus;
@@ -526,12 +741,21 @@ export function startMemberApp(session) {
     document.body.classList.remove("body-lock");
     modalFocus = null;
     if (focus?.isConnected) focus.focus();
+    syncWakeLock();
+    if (dayKey() !== TODAY) setTimeout(() => refreshIfNewDay(), 1500);
   }
   const footer = (label) =>
     `<p class="form-error" role="alert"></p><div class="modal-footer">${btn("Cancel", "close")}<button class="btn primary" type="submit">${label}${icon("check")}</button></div>`;
   const actions = {
     logout,
     close,
+    install: async () => {
+      const prompt = window.stcInstallPrompt;
+      if (!prompt) return;
+      window.stcInstallPrompt = null;
+      await prompt.prompt();
+      render();
+    },
     menu: () => {
       $(".sidebar").classList.add("open");
       $(".menu-scrim").classList.add("open");
@@ -582,9 +806,15 @@ export function startMemberApp(session) {
         sub,
         `<form id="member-workout" data-programme="${esc(p.id)}"${slot ? ` data-slot="${slot.k}"` : ""}><p class="field-help">Enter your load and reps, or tap a movement, to mark it done — then press Save. Your session stays here all day; come back any time to add the rest. The next session unlocks on its day.</p>${programmeRows(p, true, slot)}${footer("Save today’s progress")}</form>`,
       );
+      restoreDraft();
+    },
+    "edit-done": (el) => {
+      editDone(el);
+      saveDraft();
     },
     exercise: (el) => {
       const ex = data.exercises.find((e) => e.id === el.dataset.id);
+      if (!ex) return;
       const videoMarkup = (empty) => {
         const m = String(ex.videoUrl || "").match(/(?:youtu\.be\/|v=|embed\/|shorts\/)([A-Za-z0-9_-]{11})/);
         if (m)
@@ -663,6 +893,7 @@ export function startMemberApp(session) {
         if (cb) {
           cb.checked = !cb.checked;
           wrow.classList.toggle("is-done", cb.checked);
+          saveDraft();
         }
         return;
       }
@@ -678,6 +909,7 @@ export function startMemberApp(session) {
         }
       } else if (e.target.classList.contains("modal-backdrop")) close();
     } catch (error) {
+      if (error?.queued) return;
       toast(error.message);
     }
   });
@@ -693,6 +925,7 @@ export function startMemberApp(session) {
       const cb = wrow?.querySelector('input[name="complete"]');
       if (cb && !cb.checked) { cb.checked = true; wrow.classList.add("is-done"); }
     }
+    if (e.target.closest("#member-workout")) saveDraft();
   });
   document.addEventListener("submit", async (e) => {
     const form = e.target;
@@ -704,6 +937,9 @@ export function startMemberApp(session) {
     submit.disabled = true;
     try {
       if (form.id === "member-workout") {
+        // Only the Save button saves the session. Anything else that manages
+        // to submit the form (a stray button, the keyboard) is ignored.
+        if (e.submitter && e.submitter !== submit) return;
         const programmeId = form.dataset.programme || plan()?.id;
         const p = plan(programmeId);
         const completed = f.getAll("complete");
@@ -715,7 +951,7 @@ export function startMemberApp(session) {
             toast("This session's already logged today. Nice work.");
             return;
           }
-          throw Error("Tap each exercise you did to mark it done, then press Complete session.");
+          throw Error("Tap each exercise you did to mark it done, then press Save today’s progress.");
         }
         // Members log the scheduled session for a timeline slot (today's, or a
         // missed one they're catching up). Build entries from the ticked ids
@@ -723,7 +959,10 @@ export function startMemberApp(session) {
         const slotK = form.dataset.slot !== undefined && form.dataset.slot !== "" ? Number(form.dataset.slot) : undefined;
         const slot = slotK !== undefined ? weekPlan(p).find((s) => s.k === slotK) : null;
         const sess = slot ? slot.sess : currentSession(p);
-        const total = (sess ? sess.exercises : p?.exercises || []).length;
+        // Count only movements that can actually be shown and ticked.
+        const total = (sess ? sess.exercises : p?.exercises || []).filter((item) =>
+          data.exercises.some((x) => x.id === item.id),
+        ).length;
         await update("workout", {
           programmeId,
           ...(slotK !== undefined ? { session: slotK } : {}),
@@ -741,6 +980,7 @@ export function startMemberApp(session) {
             };
           }),
         });
+        clearDraft();
         close();
         const merged = data.logs.find(
           (l) =>
@@ -797,6 +1037,7 @@ export function startMemberApp(session) {
         toast("Password updated.");
       }
     } catch (error) {
+      if (error?.queued) return;
       let target = form.querySelector(".form-error");
       if (!target) {
         target = document.createElement("p");
@@ -810,6 +1051,16 @@ export function startMemberApp(session) {
     }
   });
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches?.("#member-workout input")) {
+      e.preventDefault();
+      const inputs = [...document.querySelectorAll('#member-workout input[type="number"]')];
+      const next = inputs[inputs.indexOf(e.target) + 1];
+      if (next) {
+        next.focus();
+        next.select?.();
+      } else e.target.blur();
+      return;
+    }
     if (e.key === "Escape") {
       close();
       actions["menu-close"]();
@@ -833,6 +1084,14 @@ export function startMemberApp(session) {
   });
   window.addEventListener("popstate", () => go(location.hash.slice(1)));
   setInterval(async () => {
+    // With nothing queued, a tiny uncached request is the only way to notice
+    // the signal has come back (the service worker answers the rest offline).
+    if (noSignal && !readQueue().length && document.visibilityState === "visible") {
+      try {
+        if ((await fetch("/api/health", { cache: "no-store" })).ok) noSignal = false;
+      } catch {}
+      syncPill();
+    }
     if (
       document.visibilityState !== "visible" ||
       $(".modal") ||
@@ -840,11 +1099,27 @@ export function startMemberApp(session) {
     )
       return;
     try {
+      if (readQueue().length) await flushQueue();
       data = (await api("/api/workspace")).workspace;
       normalizeMember(data);
       if (route === "club") rows = (await api("/api/leaderboard")).rows;
       render();
     } catch {}
   }, 20000);
+  // "Today" is fixed when the page loads. If the app is still open the next
+  // day, yesterday's finished session would show as "Done today" and block
+  // logging, so start fresh as soon as nothing is being typed.
+  function refreshIfNewDay() {
+    if (dayKey() === TODAY || document.visibilityState !== "visible") return;
+    if ($(".modal") || document.activeElement?.matches("input,textarea,select")) return;
+    location.reload();
+  }
+  document.addEventListener("visibilitychange", refreshIfNewDay);
+  setInterval(refreshIfNewDay, 60000);
+  window.addEventListener("stc-installable", () => {
+    if (route === "account" && !$(".modal")) render();
+  });
   go(location.hash.slice(1));
+  flushQueue();
+  syncPill();
 }

@@ -62,3 +62,49 @@ then set `STC_PUBLIC_ORIGIN` in `wrangler.toml` to the exact HTTPS origin, e.g.
   `wrangler d1 export`.
 - Windows-on-ARM64 toolchain details live in `scripts/patch-workerd-arm64.mjs`
   and `scripts/wrangler.mjs` (handled automatically by `npm install`).
+
+## Release notes: trust fixes, two-step sign-in, installable app (November 2026)
+
+Deploy order matters once, for the new tables:
+
+1. `npm test`
+2. `npm run migrate:2fa:remote`  (creates the `totp` and `recovery_codes` tables; safe to re-run)
+3. `npm run deploy`
+
+If step 3 happens before step 2, sign-in still works: the code treats a missing
+table as "nobody has two-step sign-in yet". Turning it on will fail until the
+migration has run.
+
+### Two-step sign-in
+
+- Coach: Settings -> "Turn on two-step sign-in". Needs the current password,
+  then a code from any authenticator app. Eight single-use recovery codes are
+  shown once. Other devices are signed out.
+- Sign-in then asks for the code after the password. Wrong codes count against
+  the existing 10-per-15-minutes account limit.
+- Locked out with no phone and no recovery codes? Clear it from your machine:
+  `node scripts/wrangler.mjs d1 execute supple --remote --command "DELETE FROM totp WHERE user IN (SELECT id FROM users WHERE role='coach'); DELETE FROM recovery_codes WHERE user IN (SELECT id FROM users WHERE role='coach');"`
+- The authenticator secret is stored in D1 as-is (it has to be readable to
+  check codes). Anyone with database access could read it; that is the same
+  trust boundary as the rest of the workspace.
+
+### Sign-up bot protection
+
+- Always on: a hidden honeypot field, plus the existing per-IP rate limit.
+- Optional, off until configured: Cloudflare Turnstile. See the comments in
+  `wrangler.toml` (`TURNSTILE_SITE_KEY` var + `TURNSTILE_SECRET` secret).
+
+### Installable app and offline logging
+
+- `public/manifest.webmanifest` + `public/sw.js`. Android/Chrome/Edge members
+  get an "Install the app" button on My account; iPhone members get the
+  Share -> Add to Home Screen instruction.
+- Offline: a member's own programme opens from the last copy on their phone.
+  Sessions, meals, water, test results and check-ins logged with no signal are
+  kept on the phone and sent when the connection returns (the server already
+  de-duplicates by action key, so a retry cannot double-log).
+- Known limit: an offline log is dated the day it SENDS, not the day it was
+  done. Same-day sync (the normal case) is unaffected.
+- The coach workspace is never stored offline. Signing out clears the member's
+  offline copy.
+- Changing `sw.js` caching rules? Bump `VERSION` at the top of the file.

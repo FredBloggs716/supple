@@ -8,6 +8,7 @@ import { Env, publicOrigin } from "./env";
 import { getWorkspace, putWorkspace, UserRow } from "./db";
 import { validateWorkspace } from "./validate";
 import { viewFor } from "./analytics";
+import { clearTwoFactor } from "./totp";
 
 async function revokeAccess(db: D1Database, cid: string): Promise<boolean> {
   const member = await db
@@ -21,6 +22,10 @@ async function revokeAccess(db: D1Database, cid: string): Promise<boolean> {
     stmts.push(db.prepare("DELETE FROM users WHERE id=?").bind(member.id));
   }
   await db.batch(stmts);
+  // Two-step sign-in rows are tidied separately so this still works on a
+  // database that has not had migration 0002 applied. A leftover row is inert:
+  // it is keyed by a random user id that is never reused.
+  if (member) await clearTwoFactor(db, member.id).catch(() => {});
   return !!member;
 }
 

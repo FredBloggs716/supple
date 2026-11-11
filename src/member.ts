@@ -228,23 +228,31 @@ export function applyMemberAction(w: any, user: UserRow, body: any): void {
   w.activity = w.activity.slice(0, 30);
 }
 
+const MEMBER_ACTION_ATTEMPTS = 5;
+
 export async function memberActions(req: Request, env: Env, user: UserRow): Promise<Response> {
   const origin = publicOrigin(req, env);
   if (user.role !== "member") throw new APIError("Sign in as a member to use this action.", 403);
   const body = await readJson(req);
   const key = text(body.key, "action ID", 100);
-  const { w, revision } = await getWorkspace(env.DB);
 
-  // Idempotent: a replayed action key returns current state without re-applying.
-  if (await eventExists(env.DB, user.id, key)) {
-    return json({ workspace: viewFor(user, w), revision }, 200, {}, origin);
+  // The whole club shares one workspace record, so two people saving in the
+  // same instant collide. A member's action is small and self-contained:
+  // rather than hand them an error, re-read the latest workspace and apply it
+  // again. Only after several straight collisions do we give up.
+  for (let attempt = 0; attempt < MEMBER_ACTION_ATTEMPTS; attempt++) {
+    const { w, revision } = await getWorkspace(env.DB);
+
+    // Idempotent: a replayed action key returns current state without re-applying.
+    if (await eventExists(env.DB, user.id, key)) {
+      return json({ workspace: viewFor(user, w), revision }, 200, {}, origin);
+    }
+    applyMemberAction(w, user, body);
+    validateWorkspace(w);
+    const newRevision = await putWorkspace(env.DB, JSON.stringify(w), revision);
+    if (newRevision === null) continue;
+    await insertEvent(env.DB, user.id, key);
+    return json({ workspace: viewFor(user, w), revision: newRevision }, 200, {}, origin);
   }
-  applyMemberAction(w, user, body);
-  validateWorkspace(w);
-  const newRevision = await putWorkspace(env.DB, JSON.stringify(w), revision);
-  if (newRevision === null) {
-    throw new APIError("Another update arrived. Please try again.", 409);
-  }
-  await insertEvent(env.DB, user.id, key);
-  return json({ workspace: viewFor(user, w), revision: newRevision }, 200, {}, origin);
+  throw new APIError("The club is busy right now. Please try again.", 409);
 }

@@ -1,6 +1,26 @@
 import { seedData } from "./data.js";
 import { icon } from "./icons.js";
 let csrf = "";
+// Cloudflare Turnstile (sign-up only, and only when the server says it is on).
+let turnstileToken = "";
+function mountTurnstile(siteKey) {
+  const render = () =>
+    window.turnstile?.render("#turnstile-box", {
+      sitekey: siteKey,
+      callback: (t) => {
+        turnstileToken = t;
+      },
+      "expired-callback": () => {
+        turnstileToken = "";
+      },
+    });
+  if (window.turnstile) return render();
+  const s = document.createElement("script");
+  s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+  s.async = true;
+  s.onload = render;
+  document.head.append(s);
+}
 const escape = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
@@ -23,31 +43,45 @@ export async function api(path, options = {}) {
     cache: "no-store",
   });
   const payload = await res.json().catch(() => ({
-    error: "The app server is unavailable. Start it with python3 start.py.",
+    error: "We can't reach the club right now. Check your connection and try again.",
   }));
   if (!res.ok) {
     const error = new Error(
       payload.error || "That request could not be completed.",
     );
     error.status = res.status;
+    error.payload = payload;
     if (res.status === 401 && !path.startsWith("/api/auth/"))
       window.dispatchEvent(new Event("session-expired"));
     throw error;
   }
   return payload;
 }
+// Anything the service worker kept for offline use must not outlive the
+// session (shared phones, sign-out, expiry).
+async function clearOfflineData() {
+  try {
+    for (const key of await caches.keys()) {
+      if (key.startsWith("stc-") && key.endsWith("-data")) await caches.delete(key);
+    }
+  } catch {}
+}
 export async function logout() {
   await api("/api/auth/logout", { method: "POST" });
+  await clearOfflineData();
   location.assign(location.pathname);
 }
-window.addEventListener("session-expired", () => location.reload());
+window.addEventListener("session-expired", async () => {
+  await clearOfflineData();
+  location.reload();
+});
 export async function bootAuth() {
   let status;
   try {
     status = await api("/api/auth/status");
   } catch (error) {
     document.querySelector("#app").innerHTML =
-      `<div class="auth-error"><img src="assets/logo-mark.png" alt="Social Training Club"><h1>Let's get the club running.</h1><p>${escape(error.message)}</p><p>Use the app launcher or run <code>python3 start.py</code> in the project folder.</p></div>`;
+      `<div class="auth-error"><img src="assets/logo-mark.png" alt="Social Training Club"><h1>Let's get the club running.</h1><p>${escape(error.message)}</p><p><a class="btn primary" href="./">Try again</a></p></div>`;
     return new Promise(() => {});
   }
   const params = new URLSearchParams(location.search);
@@ -121,7 +155,7 @@ export async function bootAuth() {
           : "Hi " + escape(invitation.name.split(" ")[0]) + ". Set a password to see your training plan."
         : "";
       document.querySelector("#app").innerHTML =
-        `<div class="auth-shell"><section class="auth-brand"><a class="auth-logo" href="./"><img src="assets/logo-mark-white.png" alt=""><span>SOCIAL<br>TRAINING CLUB</span></a><div class="auth-message"><div class="eyebrow">GOOD PEOPLE. BETTER TOGETHER.</div><h1>Your next<br>strong chapter.</h1><p>Thoughtful training. A little accountability.<br>A coach in your corner.</p><div class="auth-benefits"><span>${icon("dumbbell")}A plan with purpose</span><span>${icon("chart")}Progress you can see</span><span>${icon("users")}A club to belong to</span></div></div><small>One session. One step. Stronger together.</small></section><main class="auth-main"><div class="auth-card"><div class="eyebrow red">${accept ? escape(invitation.club) : "SOCIAL TRAINING CLUB"}</div><h2>${title}</h2><p>${accept ? acceptDesc : setup ? "Create your coach account. Your clients come next." : joining ? "£10 a month, arranged with your coach after you join. First: a quick health check." : "Sign in to pick up where you left off."}</p>${inviteError ? `<div class="form-error">${escape(inviteError)}</div><a class="btn primary" href="./">Back to sign in</a>` : `<form id="auth-form">${setup ? '<label class="field"><span>Your name</span><input name="name" autocomplete="name" maxlength="80" required></label><label class="field"><span>Club name</span><input name="club" value="Social Training Club" maxlength="80" required></label>' : joining ? '<label class="field"><span>Your full name</span><input name="name" autocomplete="name" maxlength="80" required></label>' : ""}<label class="field"><span>Email address</span><input name="email" type="email" autocomplete="username" value="${escape(invitation?.email || "")}" ${accept ? "readonly" : ""} required></label><label class="field"><span>${setup || accept || joining ? "Choose a password" : "Password"}</span><input name="password" type="password" autocomplete="${setup || accept || joining ? "new-password" : "current-password"}" minlength="${setup || accept || joining ? 12 : 1}" maxlength="512" required>${setup || accept || joining ? '<small class="field-help">At least 12 characters. A few memorable words work well.</small>' : ""}</label>${setup && status.setupTokenRequired ? '<label class="field"><span>Setup code</span><input name="setupToken" type="password" autocomplete="off" required><small class="field-help">Use the code configured in your hosting settings.</small></label>' : ""}${setup ? '<label class="auth-demo"><input type="checkbox" name="demo"> Start with fictional sample clients</label>' : ""}${joining ? `<label class="field"><span>What's your main goal?</span><select name="goal" required><option value="" disabled selected>Choose a goal</option><option value="strength">Build strength</option><option value="fitness">Get fitter</option><option value="mobility">Move better</option><option value="skills">Skills (handstand &amp; gymnastics)</option><option value="starting">Just starting out</option></select></label><label class="field"><span>Your training experience</span><select name="level" required><option value="" disabled selected>Choose your level</option><option value="new">New to this</option><option value="returning">Getting back into it</option><option value="experienced">Experienced</option></select></label><div class="parq-box"><p class="section-label">Physical Activity Readiness (PAR-Q)</p><p class="field-help" style="margin-bottom:12px">Answer honestly — it keeps your training safe.</p>${PARQ.map((q, i) => `<div class="parq-q"><p>${q}</p><span class="parq-opts"><label><input type="radio" name="q${i}" value="no" required>No</label><label><input type="radio" name="q${i}" value="yes">Yes</label></span></div>`).join("")}<p class="form-error" id="parq-warn" hidden>You answered YES to a PAR-Q question — please get your doctor's advice before you start training. You can still create your account now.</p></div><div class="disclaimer-box"><p class="section-label">Your declaration</p><p>${DISCLAIMER}</p></div><label class="auth-demo"><input type="checkbox" name="age18" required> I am aged 18 or over</label><label class="auth-demo"><input type="checkbox" name="consent" required> I have read, understood and agree to the declaration above</label><p class="field-help" style="margin-top:8px">By joining you also agree to the <a href="terms.html" target="_blank" rel="noopener">Membership Terms</a> and <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a>.</p>` : ""}<p class="form-error" id="auth-error" role="alert"></p><button class="btn primary full" type="submit">${reset ? "Set new password" : accept ? "Join the club" : setup ? "Create your club" : joining ? "Create my account" : "Sign in"}${icon("arrow")}</button></form><p class="auth-footnote">${setup ? "You'll add clients and share their private invitation links from your workspace." : accept ? "This link is private and can only be used once." : joining ? "Your coach will be in touch about your £10/month membership after you join." : "Need access or a new password? Ask your coach for a new sign-in link."}</p>${!setup && !accept ? `<p class="auth-footnote"><button class="text-link" id="auth-switch" type="button">${joining ? "Already a member? Sign in" : "New here? See what the club offers"}</button></p>` : ""}`}</div><div class="auth-copyright">Built on showing up. Social Training Club.</div></main></div>`;
+        `<div class="auth-shell"><section class="auth-brand"><a class="auth-logo" href="./"><img src="assets/logo-mark-white.png" alt=""><span>SOCIAL<br>TRAINING CLUB</span></a><div class="auth-message"><div class="eyebrow">GOOD PEOPLE. BETTER TOGETHER.</div><h1>Your next<br>strong chapter.</h1><p>Thoughtful training. A little accountability.<br>A coach in your corner.</p><div class="auth-benefits"><span>${icon("dumbbell")}A plan with purpose</span><span>${icon("chart")}Progress you can see</span><span>${icon("users")}A club to belong to</span></div></div><small>One session. One step. Stronger together.</small></section><main class="auth-main"><div class="auth-card"><div class="eyebrow red">${accept ? escape(invitation.club) : "SOCIAL TRAINING CLUB"}</div><h2>${title}</h2><p>${accept ? acceptDesc : setup ? "Create your coach account. Your clients come next." : joining ? "£10 a month, arranged with your coach after you join. First: a quick health check." : "Sign in to pick up where you left off."}</p>${inviteError ? `<div class="form-error">${escape(inviteError)}</div><a class="btn primary" href="./">Back to sign in</a>` : `<form id="auth-form">${setup ? '<label class="field"><span>Your name</span><input name="name" autocomplete="name" maxlength="80" required></label><label class="field"><span>Club name</span><input name="club" value="Social Training Club" maxlength="80" required></label>' : joining ? '<label class="field"><span>Your full name</span><input name="name" autocomplete="name" maxlength="80" required></label>' : ""}<label class="field"><span>Email address</span><input name="email" type="email" autocomplete="username" value="${escape(invitation?.email || "")}" ${accept ? "readonly" : ""} required></label><label class="field"><span>${setup || accept || joining ? "Choose a password" : "Password"}</span><input name="password" type="password" autocomplete="${setup || accept || joining ? "new-password" : "current-password"}" minlength="${setup || accept || joining ? 12 : 1}" maxlength="512" required>${setup || accept || joining ? '<small class="field-help">At least 12 characters. A few memorable words work well.</small>' : ""}</label>${setup && status.setupTokenRequired ? '<label class="field"><span>Setup code</span><input name="setupToken" type="password" autocomplete="off" required><small class="field-help">Use the code configured in your hosting settings.</small></label>' : ""}${setup ? '<label class="auth-demo"><input type="checkbox" name="demo"> Start with fictional sample clients</label>' : ""}${joining ? `<label class="field"><span>What's your main goal?</span><select name="goal" required><option value="" disabled selected>Choose a goal</option><option value="strength">Build strength</option><option value="fitness">Get fitter</option><option value="mobility">Move better</option><option value="skills">Skills (handstand &amp; gymnastics)</option><option value="starting">Just starting out</option></select></label><label class="field"><span>Your training experience</span><select name="level" required><option value="" disabled selected>Choose your level</option><option value="new">New to this</option><option value="returning">Getting back into it</option><option value="experienced">Experienced</option></select></label><div class="parq-box"><p class="section-label">Physical Activity Readiness (PAR-Q)</p><p class="field-help" style="margin-bottom:12px">Answer honestly — it keeps your training safe.</p>${PARQ.map((q, i) => `<div class="parq-q"><p>${q}</p><span class="parq-opts"><label><input type="radio" name="q${i}" value="no" required>No</label><label><input type="radio" name="q${i}" value="yes">Yes</label></span></div>`).join("")}<p class="form-error" id="parq-warn" hidden>You answered YES to a PAR-Q question — please get your doctor's advice before you start training. You can still create your account now.</p></div><div class="disclaimer-box"><p class="section-label">Your declaration</p><p>${DISCLAIMER}</p></div><label class="auth-demo"><input type="checkbox" name="age18" required> I am aged 18 or over</label><label class="auth-demo"><input type="checkbox" name="consent" required> I have read, understood and agree to the declaration above</label><p class="field-help" style="margin-top:8px">By joining you also agree to the <a href="terms.html" target="_blank" rel="noopener">Membership Terms</a> and <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a>.</p>` : ""}${joining ? `<input class="hp-field" name="hp" tabindex="-1" autocomplete="off" aria-hidden="true">${status.turnstileSiteKey ? '<div id="turnstile-box" class="turnstile-box"></div>' : ""}` : ""}<p class="form-error" id="auth-error" role="alert"></p><button class="btn primary full" type="submit">${reset ? "Set new password" : accept ? "Join the club" : setup ? "Create your club" : joining ? "Create my account" : "Sign in"}${icon("arrow")}</button></form><p class="auth-footnote">${setup ? "You'll add clients and share their private invitation links from your workspace." : accept ? "This link is private and can only be used once." : joining ? "Your coach will be in touch about your £10/month membership after you join." : "Need access or a new password? Ask your coach for a new sign-in link."}</p>${!setup && !accept ? `<p class="auth-footnote"><button class="text-link" id="auth-switch" type="button">${joining ? "Already a member? Sign in" : "New here? See what the club offers"}</button></p>` : ""}`}</div><div class="auth-copyright">Built on showing up. Social Training Club.</div></main></div>`;
       document.querySelector("#auth-switch")?.addEventListener("click", () => {
         if (joining) {
           signupMode = false;
@@ -132,6 +166,7 @@ export async function bootAuth() {
       });
       const form = document.querySelector("#auth-form");
       if (!form) return;
+      if (joining && status.turnstileSiteKey) mountTurnstile(status.turnstileSiteKey);
       if (joining)
         form.addEventListener("change", (e) => {
           if (e.target.name?.startsWith("q")) {
@@ -188,6 +223,8 @@ export async function bootAuth() {
                 age18: fields.get("age18") === "on",
                 goal: fields.get("goal"),
                 level: fields.get("level"),
+                hp: fields.get("hp") || "",
+                turnstile: turnstileToken || undefined,
               },
             });
           } else {
@@ -196,6 +233,7 @@ export async function bootAuth() {
               body: {
                 email: fields.get("email"),
                 password: fields.get("password"),
+                code: fields.get("code") || undefined,
               },
             });
           }
@@ -204,8 +242,22 @@ export async function bootAuth() {
           if (token) history.replaceState(null, "", location.pathname);
           resolve({ ...(await api("/api/workspace")), user: status.user });
         } catch (error) {
-          document.querySelector("#auth-error").textContent = error.message;
           button.disabled = false;
+          // Two-step sign-in: the password was right, now ask for the code.
+          if (error.payload?.twoFactor && !form.elements.code) {
+            const field = document.createElement("label");
+            field.className = "field";
+            field.innerHTML =
+              '<span>Authenticator code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="24" required><small class="field-help">The 6-digit code from your authenticator app, or one of your recovery codes.</small>';
+            document.querySelector("#auth-error").before(field);
+            field.querySelector("input").focus();
+            return;
+          }
+          if (joining) {
+            turnstileToken = "";
+            window.turnstile?.reset?.();
+          }
+          document.querySelector("#auth-error").textContent = error.message;
         }
       });
     }

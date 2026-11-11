@@ -20,6 +20,11 @@ export interface Env {
   // Admin token guarding one-shot maintenance routes (e.g. re-sending a welcome
   // to a member who joined before email was switched on). Set as a secret.
   ADMIN_TOKEN?: string;
+  // Cloudflare Turnstile on public sign-up. Both must be set for it to switch
+  // on: the site key is public (a [vars] entry), the secret is a secret
+  // (`wrangler secret put TURNSTILE_SECRET`).
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET?: string;
 }
 
 // The canonical origin: the configured public origin, else the request's own.

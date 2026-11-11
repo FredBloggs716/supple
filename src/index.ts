@@ -25,6 +25,7 @@ import { runMembershipDaily } from "./membership";
 import { getWorkspace } from "./db";
 import { timingSafeEqual } from "./crypto";
 import { analytics } from "./analytics";
+import { twoFactorSetup, twoFactorEnable, twoFactorDisable } from "./totp";
 
 export type { Env };
 
@@ -88,6 +89,9 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   if (m === "POST" && path === "/api/auth/accept") return acceptInvite(req, env);
   if (m === "POST" && path === "/api/auth/signup") return signup(req, env);
   if (m === "POST" && path === "/api/password") return changePassword(req, env);
+  if (m === "POST" && path === "/api/2fa/setup") return twoFactorSetup(req, env);
+  if (m === "POST" && path === "/api/2fa/enable") return twoFactorEnable(req, env);
+  if (m === "POST" && path === "/api/2fa/disable") return twoFactorDisable(req, env);
   if (m === "GET" && path.startsWith("/api/invitations/")) {
     return inviteInfo(req, env, decodeURIComponent(path.slice("/api/invitations/".length)));
   }

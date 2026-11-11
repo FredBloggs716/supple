@@ -10,6 +10,8 @@
     "test": "vitest run",
     "migrate:local": "node scripts/wrangler.mjs d1 execute supple --local --file migrations/0001_init.sql",
     "migrate:remote": "node scripts/wrangler.mjs d1 execute supple --remote --file migrations/0001_init.sql",
+    "migrate:2fa:local": "node scripts/wrangler.mjs d1 execute supple --local --file migrations/0002_two_factor.sql",
+    "migrate:2fa:remote": "node scripts/wrangler.mjs d1 execute supple --remote --file migrations/0002_two_factor.sql",
     "postinstall": "node scripts/patch-workerd-arm64.mjs"
   },
   "devDependencies": {

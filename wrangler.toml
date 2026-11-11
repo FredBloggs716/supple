@@ -44,5 +44,10 @@ STC_PUBLIC_ORIGIN = ""
 # Local dev reads it from .dev.vars (see .dev.vars.example).
 # Master email switch: emails only send when this is "on" AND RESEND_API_KEY is set.
 EMAILS_LIVE = "on"
+# Sign-up bot check (Cloudflare Turnstile). Dormant until BOTH are set:
+#   1. Create a widget for socialtrainingclub.uk in the Cloudflare dashboard (Turnstile).
+#   2. Uncomment the line below with the widget's SITE key (public, safe to commit).
+#   3. `wrangler secret put TURNSTILE_SECRET` with the widget's SECRET key.
+# TURNSTILE_SITE_KEY = ""
 # REPLY_TO (member replies → coach inbox) is set as a secret to keep it out of the
 # public repo: `wrangler secret put REPLY_TO`.

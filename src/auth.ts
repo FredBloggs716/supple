@@ -29,6 +29,8 @@ import {
   randomToken,
 } from "./crypto";
 import { text, email, validateWorkspace } from "./validate";
+import { twoFactorEnabled, consumeSecondFactor } from "./totp";
+import { turnstileOn } from "./turnstile";
 import {
   authenticate,
   checkOrigin,
@@ -58,10 +60,27 @@ export async function authStatus(req: Request, env: Env): Promise<Response> {
   const setup = !(await coachExists(env.DB));
   try {
     const user = await authenticate(req, env);
-    return json({ authenticated: true, user: publicUser(user), csrf: user.csrf }, 200, {}, origin);
-  } catch {
     return json(
-      { authenticated: false, setup, setupTokenRequired: !isLocalSetup(req, env) },
+      {
+        authenticated: true,
+        user: { ...publicUser(user), twoFactor: await twoFactorEnabled(env.DB, user.id) },
+        csrf: user.csrf,
+      },
+      200,
+      {},
+      origin,
+    );
+  } catch (err) {
+    // Only "not signed in" falls through to the public status; a real fault
+    // (e.g. the database) must not be reported as signed out.
+    if (!(err instanceof APIError)) throw err;
+    return json(
+      {
+        authenticated: false,
+        setup,
+        setupTokenRequired: !isLocalSetup(req, env),
+        ...(turnstileOn(env) ? { turnstileSiteKey: env.TURNSTILE_SITE_KEY } : {}),
+      },
       200,
       {},
       origin,
@@ -106,6 +125,28 @@ export async function authLogin(req: Request, env: Env): Promise<Response> {
   const user = await userByEmail(env.DB, address);
   const ok = await passwordMatches(pw, user ? user.password : await dummyHash());
   if (!user || !ok) throw new APIError("Email or password did not match.", 401);
+  // Two-step sign-in: the password alone is not enough once it is switched on.
+  // Each try counts against the account's rate limit above, so codes cannot be
+  // guessed at speed.
+  if (await twoFactorEnabled(env.DB, user.id)) {
+    const code = typeof body.code === "string" ? body.code.trim() : "";
+    if (!code) {
+      return json(
+        { error: "Enter the 6-digit code from your authenticator app.", twoFactor: true },
+        401,
+        {},
+        origin,
+      );
+    }
+    if (code.length > 64 || !(await consumeSecondFactor(env.DB, user.id, code))) {
+      return json(
+        { error: "That code did not match. Try the latest one, or a recovery code.", twoFactor: true },
+        401,
+        {},
+        origin,
+      );
+    }
+  }
   await clearAccountAttempts(env.DB, "account:" + address);
   const { raw } = await createSession(env.DB, user.id);
   return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(raw, cookieSecure(req, env)) }, origin);
