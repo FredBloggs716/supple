@@ -545,13 +545,19 @@ export function startMemberApp(session) {
   // One movement in the session form: its prescription, the technique link and
   // a row per set. Sets already saved today come back filled in and ticked, so
   // a result can always be corrected.
+  // Rounds may be a number (3 → "3 rounds") or coach-written text
+  // ("2–3 rounds", "match"), which is shown as written.
+  const roundsLabel = (r) => (typeof r === "number" ? `${r} round${r === 1 ? "" : "s"}` : esc(String(r ?? "")));
   function movementRow(item, rounds, key, prior, last) {
     const e = item.ex;
     const spec = setSpec(item);
     const unit = prior?.unit || spec.unit;
     const priorSets = prior ? (Array.isArray(prior.sets) && prior.sets.length ? prior.sets : [{ w: prior.weight, v: prior.reps }]) : [];
     const lastSets = last ? (Array.isArray(last.sets) && last.sets.length ? last.sets : [{ w: last.weight, v: last.reps }]) : [];
-    const count = Math.max(rounds || 1, priorSets.length);
+    // Coach-written rounds may be text ("2–3 rounds", "match"); read the first
+    // number out of it so the set rows (and their ticks) always render.
+    const roundsNum = typeof rounds === "number" ? rounds : parseInt(String(rounds ?? "").match(/\d+/)?.[0], 10);
+    const count = Math.max(Math.min(Number.isFinite(roundsNum) && roundsNum > 0 ? roundsNum : 1, 8), priorSets.length);
     const lastHint = lastSets.length
       ? `<small class="last-hint">Last time: ${lastSets.map((x) => esc(fmtSet(x, last.unit || "reps"))).join(" · ")}</small>`
       : "";
@@ -580,7 +586,7 @@ export function startMemberApp(session) {
       .map((g, gi) => {
         const head = g.flat
           ? ""
-          : `<header><span class="eyebrow">GROUP ${gi + 1}</span><strong>${esc(g.name)}</strong><small>${g.rounds} round${g.rounds === 1 ? "" : "s"}${g.rest ? " · " + esc(g.rest) : ""}${g.items.length > 1 ? " · work down the list, then repeat" : ""}</small></header>`;
+          : `<header><span class="eyebrow">GROUP ${gi + 1}</span><strong>${esc(g.name)}</strong><small>${roundsLabel(g.rounds)}${g.rest ? " · " + esc(g.rest) : ""}${g.items.length > 1 ? " · work down the list, then repeat" : ""}</small></header>`;
         return `<section class="group-card${g.flat ? " flat" : ""}">${head}${g.items.map((it) => movementRow(it, g.rounds, key++, prior.get(it.id), before.get(it.id))).join("")}</section>`;
       })
       .join("");
@@ -615,7 +621,7 @@ export function startMemberApp(session) {
       .map((g, gi) => {
         const head = g.flat
           ? ""
-          : `<header><span class="eyebrow">GROUP ${gi + 1}</span><strong>${esc(g.name)}</strong><small>${g.rounds} round${g.rounds === 1 ? "" : "s"}${g.rest ? " · " + esc(g.rest) : ""}</small></header>`;
+          : `<header><span class="eyebrow">GROUP ${gi + 1}</span><strong>${esc(g.name)}</strong><small>${roundsLabel(g.rounds)}${g.rest ? " · " + esc(g.rest) : ""}</small></header>`;
         return `<section class="group-card preview${g.flat ? " flat" : ""}">${head}${g.items
           .map(
             (it) =>
